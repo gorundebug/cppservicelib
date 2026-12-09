@@ -359,6 +359,7 @@ class EndpointState final {
       static_cast<void>(pending_.pop(streamId));
       metrics_.pendingRemove(streamId);
     }
+    result->retireCallbacks();
     try {
       handler_->endRequest(context, streamContext_, error, result->state);
     } catch (...) {
