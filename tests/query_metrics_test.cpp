@@ -1,4 +1,5 @@
 #include <servicelib/dataquery/metrics.hpp>
+#include <userver/formats/yaml/serialize.hpp>
 #include <servicelib/dataquery/endpoint.hpp>
 #include <servicelib/runtime/caller.hpp>
 #include <servicelib/runtime/serviceapp.hpp>
@@ -15,7 +16,8 @@ struct Config final : config::IConfig {
   config::QueryEndpointConfig endpoint{.id = 1, .name = "Rows", .idDataConnector = 8,
       .queryOperation = "Rows"};
   std::vector<const config::ServiceConfig*> GetServices() const override { return {}; }
-  std::vector<config::StreamConfigRef> GetStreams() const override { return {}; }
+  config::QueryStreamConfig query = userver::formats::yaml::FromString("id: 2\nname: query\nidEndpoint: 1\nrequestBudgetMs: 1000\n").As<config::QueryStreamConfig>();
+  std::vector<config::StreamConfigRef> GetStreams() const override { return {query}; }
   std::vector<config::DataConnectorConfigRef> GetDataConnectors() const override { return {connector}; }
   std::vector<config::EndpointConfigRef> GetEndpoints() const override { return {endpoint}; }
   config::PoolConfig pool{.name = "results", .executorsCount = 1};
@@ -24,6 +26,19 @@ struct Config final : config::IConfig {
   std::vector<const config::ModuleConfig*> GetModules() const override { return {}; }
   std::vector<const config::TypeConfig*> GetTypes() const override { return {}; }
 };
+// Every callback receives framework metadata directly, not through request state.
+void expectQueryContext(auto& sc) {
+  EXPECT_EQ(sc.stream().streamConfigId(), 2u);
+  EXPECT_EQ(&sc.logger(), &sc.environment().getLogger());
+  const auto snapshot = sc.environment().getRuntimeConfigSnapshot();
+  const auto stream = snapshot->GetStreamConfigByID(static_cast<int>(sc.stream().streamConfigId()));
+  ASSERT_TRUE(stream.has_value());
+  const auto* query = stream->template As<config::QueryStreamConfig>();
+  ASSERT_NE(query, nullptr);
+  const auto* property = query->GetProperty("requestBudgetMs");
+  ASSERT_NE(property, nullptr);
+  EXPECT_EQ(property->template As<int>(), 1000);
+}
 const metrics::Labels labels{{"connector", "Database"}, {"endpoint", "Rows"}, {"operation", "Rows"}};
 struct Environment final : IServiceEnvironment {
   testmetrics::TestMetrics metrics;
@@ -79,11 +94,12 @@ struct QueuedQueryStream final : QueryEndpointStream<int, int, std::exception_pt
     userver::engine::SingleConsumerEvent entered;
     userver::engine::SingleConsumerEvent release;
     std::vector<int> values;
-    void consume(MessageContext, Payload<int> value) {
+    void consume(MessageContext ctx, Payload<int> value) {
       if (value.get() == 0) {
         entered.Send();
         EXPECT_TRUE(release.WaitForEventFor(userver::utest::kMaxTestWaitTime));
       }
+      EXPECT_FALSE(ctx.cancelled()) << "native Query cleanup cancelled queued output";
       values.push_back(value.get());
     }
   } slow;
@@ -103,20 +119,25 @@ struct QueuedQueryStream final : QueryEndpointStream<int, int, std::exception_pt
 struct QueueHandler {
   using State = int;
   int ends{0};
-  dataquery::BeginRequest<State> beginRequest(MessageContext ctx,
-      QueryEndpointStream<int, int, std::exception_ptr>&) { return {ctx, 0, {}}; }
-  void endRequest(MessageContext ctx, QueryEndpointStream<int, int, std::exception_ptr>&,
-      State*, std::exception_ptr error, dataquery::Collector<int>& out,
-      dataquery::Collector<std::exception_ptr>&) {
+  dataquery::BeginRequest<State> beginRequest(MessageContext ctx, dataquery::StreamContext<int, int, std::exception_ptr>& sc) {
+    expectQueryContext(sc); return {ctx, 0, {}}; }
+  void endRequest(MessageContext ctx, dataquery::StreamContext<int, int, std::exception_ptr>& sc, std::exception_ptr error, State*) {
+    expectQueryContext(sc);
     EXPECT_FALSE(error);
     ++ends;
-    out.out(ctx, 99);
+    std::stop_source finalization;
+    sc.collect(ctx.withExternalCancellation(finalization.get_token()), 99);
+    finalization.request_stop();
   }
 };
 struct QueueOperation {
-  void execute(MessageContext ctx, int&, const int&, QueueHandler&, dataquery::Collector<int>& out) {
-    out.out(ctx, 0);
-    out.out(ctx, 1);
+  void execute(MessageContext ctx, auto& sc, int&, const int&, QueueHandler&) {
+    expectQueryContext(sc);
+    std::stop_source native;
+    const auto work = ctx.withExternalCancellation(native.get_token());
+    sc.collect(work, 0);
+    sc.collect(work, 1);
+    native.request_stop();
   }
 };
 UTEST(QueryLifecycle, EndPrecedesTaskPoolDownstreamCompletion) {
@@ -151,20 +172,20 @@ struct ShutdownProbe {
 struct ShutdownHandler : QueueHandler {
   ShutdownProbe& probe;
   explicit ShutdownHandler(ShutdownProbe& value) : probe(value) {}
-  void endRequest(MessageContext ctx, QueryEndpointStream<int, int, std::exception_ptr>&,
-      State*, std::exception_ptr error, dataquery::Collector<int>& out,
-      dataquery::Collector<std::exception_ptr>&) {
+  void endRequest(MessageContext ctx, dataquery::StreamContext<int, int, std::exception_ptr>& sc, std::exception_ptr error, State*) {
+    expectQueryContext(sc);
     EXPECT_FALSE(error);
     EXPECT_TRUE(probe.cleaned.load());
     ++probe.ends;
     probe.endEntered.Send();
     EXPECT_TRUE(probe.releaseEnd.WaitForEventFor(userver::utest::kMaxTestWaitTime));
-    out.out(ctx, 99);
+    sc.collect(ctx, 99);
   }
 };
 struct ShutdownOperation {
   ShutdownProbe& probe;
-  void execute(MessageContext, int&, const int&, ShutdownHandler&, dataquery::Collector<int>&) {
+  void execute(MessageContext, auto& sc, int&, const int&, ShutdownHandler&) {
+    expectQueryContext(sc);
     probe.operationEntered.Send();
     EXPECT_TRUE(probe.releaseOperation.WaitForEventFor(userver::utest::kMaxTestWaitTime));
     probe.cleaned.store(true);

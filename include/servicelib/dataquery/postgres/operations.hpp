@@ -36,7 +36,7 @@ class Rollback final {
 };
 }  // namespace detail
 
-// buildQuery(context, state, input) returns a callable taking Transaction&.
+// buildQuery(context, sc, state, input) returns a callable taking Transaction&.
 // It uses native MakePortal(query, typedArgs...) so no parameter types are
 // erased, SQL is not interpolated, and application query construction stays code.
 class Rows final {
@@ -50,11 +50,11 @@ class Rows final {
     }
   }
 
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    auto query = handler.buildQuery(context, state, input);
+    auto query = handler.buildQuery(context, sc, state, input);
     // Rows describes the result shape, not whether the SQL mutates data:
     // DML RETURNING uses the same bounded portal path as SELECT.
     auto transaction = cluster_->Begin(userver::storages::postgres::Transaction::RW);
@@ -66,7 +66,7 @@ class Rows final {
         const auto rows = portal.Fetch(fetchSize_);
         for (const auto& row : rows) {
           detail::checkContext(context);
-          handler.handleRow(context, state, row, out);
+          handler.handleRow(context, sc, state, row);
         }
       }
     }
@@ -88,11 +88,11 @@ class Execute final {
     if (!cluster_) throw std::invalid_argument("Query PostgreSQL cluster is missing");
   }
 
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    auto query = handler.buildQuery(context, state, input);
+    auto query = handler.buildQuery(context, sc, state, input);
     auto result = [&] {
       auto transaction = cluster_->Begin(userver::storages::postgres::Transaction::RW);
       detail::Rollback rollback(transaction);
@@ -102,7 +102,7 @@ class Execute final {
       rollback.committed();
       return result;
     }();
-    handler.handleResult(context, state, result, out);
+    handler.handleResult(context, sc, state, result);
   }
  private:
   userver::storages::postgres::ClusterPtr cluster_;

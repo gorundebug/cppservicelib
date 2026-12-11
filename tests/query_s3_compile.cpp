@@ -7,53 +7,48 @@ namespace {
 using namespace servicelib;
 namespace s3 = dataquery::s3;
 struct Get {
-  s3::GetObjectRequest buildRequest(MessageContext, int&, const int&) {
+  s3::GetObjectRequest buildRequest(MessageContext, auto&, int&, const int&) {
     return {"key", std::nullopt, {}};
   }
-  void handleResult(MessageContext ctx, int&, const s3::GetObjectResult& result,
-                    dataquery::Collector<std::string>& out) { out.out(ctx, result.body); }
+  void handleResult(MessageContext ctx, auto& sc, int&, const s3::GetObjectResult& result) { sc.collect(ctx, result.body); }
 };
 struct Put {
-  s3::PutObjectRequest buildRequest(MessageContext, int&, const int&) {
+  s3::PutObjectRequest buildRequest(MessageContext, auto&, int&, const int&) {
     return {"key", "body", std::nullopt, "text/plain", std::nullopt, std::nullopt};
   }
-  void handleResult(MessageContext ctx, int&, const std::string& result,
-                    dataquery::Collector<std::string>& out) { out.out(ctx, result); }
+  void handleResult(MessageContext ctx, auto& sc, int&, const std::string& result) { sc.collect(ctx, result); }
 };
 struct Delete {
-  s3::DeleteObjectRequest buildRequest(MessageContext, int&, const int&) { return {"key"}; }
-  void handleResult(MessageContext ctx, int&, const s3::DeleteObjectResult&,
-                    dataquery::Collector<std::string>& out) { out.out(ctx, "deleted"); }
+  s3::DeleteObjectRequest buildRequest(MessageContext, auto&, int&, const int&) { return {"key"}; }
+  void handleResult(MessageContext ctx, auto& sc, int&, const s3::DeleteObjectResult&) { sc.collect(ctx, "deleted"); }
 };
 struct List {
-  s3::ListObjectsRequest buildRequest(MessageContext, int&, const int&) {
+  s3::ListObjectsRequest buildRequest(MessageContext, auto&, int&, const int&) {
     return {"prefix/", "", 100};
   }
-  void handlePage(MessageContext ctx, int&, const std::string& xml,
-                  dataquery::Collector<std::string>& out) { out.out(ctx, xml); }
+  void handlePage(MessageContext ctx, auto& sc, int&, const std::string& xml) { sc.collect(ctx, xml); }
 };
 struct Head {
-  s3::HeadObjectRequest buildRequest(MessageContext, int&, const int&) {
+  s3::HeadObjectRequest buildRequest(MessageContext, auto&, int&, const int&) {
     return {"key", std::nullopt};
   }
-  void handleResult(MessageContext ctx, int&, const userver::clients::http::Response& result,
-                    dataquery::Collector<std::string>& out) {
-    out.out(ctx, std::to_string(static_cast<int>(result.status_code())));
+  void handleResult(MessageContext ctx, auto& sc, int&, const userver::clients::http::Response& result) {
+    sc.collect(ctx, std::to_string(static_cast<int>(result.status_code())));
   }
 };
 [[maybe_unused]] void instantiateHead(std::shared_ptr<s3::Connector> connector,
-    MessageContext ctx, dataquery::Collector<std::string>& out) {
+    MessageContext ctx, dataquery::StreamContext<int, std::string>& sc) {
   int state = 0; Head handler;
-  s3::HeadObject(std::move(connector), "bucket").execute(ctx, state, 1, handler, out);
+  s3::HeadObject(std::move(connector), "bucket").execute(ctx, sc, state, 1, handler);
 }
 [[maybe_unused]] void instantiate(userver::s3api::ClientPtr client, MessageContext ctx,
-                                  dataquery::Collector<std::string>& out) {
+                                  dataquery::StreamContext<int, std::string>& sc) {
   int state = 0;
   Get get; Put put; Delete remove; List list;
-  s3::GetObject(client).execute(ctx, state, 1, get, out);
-  s3::PutObject(client).execute(ctx, state, 1, put, out);
-  s3::DeleteObject(client).execute(ctx, state, 1, remove, out);
-  s3::ListObjects(client).execute(ctx, state, 1, list, out);
+  s3::GetObject(client).execute(ctx, sc, state, 1, get);
+  s3::PutObject(client).execute(ctx, sc, state, 1, put);
+  s3::DeleteObject(client).execute(ctx, sc, state, 1, remove);
+  s3::ListObjects(client).execute(ctx, sc, state, 1, list);
 }
 [[maybe_unused]] userver::s3api::ClientPtr createClient(
     userver::clients::http::Client& http,

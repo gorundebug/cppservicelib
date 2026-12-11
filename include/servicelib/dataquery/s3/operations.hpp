@@ -52,11 +52,11 @@ class GetObject final {
  public:
   explicit GetObject(userver::s3api::ClientPtr client)
       : client_(detail::requireClient(std::move(client))) {}
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    GetObjectRequest request = handler.buildRequest(context, state, input);
+    GetObjectRequest request = handler.buildRequest(context, sc, state, input);
     detail::checkContext(context);
     GetObjectResult result;
     // GetObject catches all std::exceptions and returns nullopt. TryGetObject
@@ -65,7 +65,7 @@ class GetObject final {
     result.body = client_->TryGetObject(request.key, request.version,
                                         &result.headers, request.headers);
     detail::checkContext(context);
-    handler.handleResult(context, state, result, out);
+    handler.handleResult(context, sc, state, result);
     detail::checkContext(context);
   }
  private:
@@ -76,16 +76,16 @@ class PutObject final {
  public:
   explicit PutObject(userver::s3api::ClientPtr client)
       : client_(detail::requireClient(std::move(client))) {}
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    PutObjectRequest request = handler.buildRequest(context, state, input);
+    PutObjectRequest request = handler.buildRequest(context, sc, state, input);
     detail::checkContext(context);
     auto result = client_->PutObject(request.key, std::move(request.body), request.metadata,
                                     request.contentType, request.contentDisposition, request.tags);
     detail::checkContext(context);
-    handler.handleResult(context, state, result, out);
+    handler.handleResult(context, sc, state, result);
     detail::checkContext(context);
   }
  private:
@@ -96,16 +96,16 @@ class DeleteObject final {
  public:
   explicit DeleteObject(userver::s3api::ClientPtr client)
       : client_(detail::requireClient(std::move(client))) {}
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    DeleteObjectRequest request = handler.buildRequest(context, state, input);
+    DeleteObjectRequest request = handler.buildRequest(context, sc, state, input);
     detail::checkContext(context);
     client_->DeleteObject(request.key);
     detail::checkContext(context);
     DeleteObjectResult result;
-    handler.handleResult(context, state, result, out);
+    handler.handleResult(context, sc, state, result);
     detail::checkContext(context);
   }
  private:
@@ -121,11 +121,11 @@ class ListObjects final {
  public:
   explicit ListObjects(userver::s3api::ClientPtr client)
       : client_(detail::requireClient(std::move(client))) {}
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    const ListObjectsRequest request = handler.buildRequest(context, state, input);
+    const ListObjectsRequest request = handler.buildRequest(context, sc, state, input);
     if (request.pageSize < 1 || request.pageSize > 1000)
       throw std::invalid_argument("S3 list page size must be in 1..1000");
     std::string marker;
@@ -138,7 +138,7 @@ class ListObjects final {
       if (!page) throw std::runtime_error("S3 listing returned an empty response");
       auto next = detail::nextListMarker(*page, marker);
       detail::checkContext(context);
-      handler.handlePage(context, state, *page, out);
+      handler.handlePage(context, sc, state, *page);
       detail::checkContext(context);
       if (!next) return;
       marker = std::move(*next);
@@ -158,15 +158,15 @@ class HeadObject final {
       : connector_(std::move(connector)), bucket_(std::move(bucket)) {
     if (!connector_) throw std::invalid_argument("S3 HEAD requires a connector");
   }
-  template <typename State, typename T, typename Handler, typename R>
-  void execute(MessageContext context, State& state, const T& input,
-               Handler& handler, Collector<R>& out) {
+  template <typename State, typename T, typename Handler, typename R, typename E>
+  void execute(MessageContext context, StreamContext<T, R, E>& sc, State& state, const T& input,
+               Handler& handler) {
     detail::checkContext(context);
-    const HeadObjectRequest request = handler.buildRequest(context, state, input);
+    const HeadObjectRequest request = handler.buildRequest(context, sc, state, input);
     detail::checkContext(context);
     auto response = connector_->head(context, bucket_, request.key, request.version);
     detail::checkContext(context);
-    handler.handleResult(context, state, *response, out);
+    handler.handleResult(context, sc, state, *response);
     detail::checkContext(context);
   }
  private:
