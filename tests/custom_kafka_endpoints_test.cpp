@@ -895,8 +895,20 @@ class TestSourceInput final : public TestSourceStreamBase {
 };
 
 struct KafkaSourceHandler final {
+  servicelib::IServiceEnvironment& expectedEnvironment;
+  servicelib::StreamBase& expectedInput;
+  std::atomic<unsigned>& callbacks;
+  void check(auto& stream, unsigned callback) const {
+    EXPECT_EQ(&stream.stream(), &expectedInput);
+    EXPECT_EQ(&stream.environment(), &expectedEnvironment);
+    EXPECT_EQ(&stream.logger(), &expectedEnvironment.getLogger());
+    callbacks.fetch_or(callback);
+  }
   std::optional<servicelib::datasource::kafka::CheckpointOffsets> restoreCheckpoint(
-      servicelib::MessageContext, auto&) const { return std::nullopt; }
+      servicelib::MessageContext, auto& stream) const {
+    check(stream, 2U);
+    return std::nullopt;
+  }
   void onError(servicelib::MessageContext context, auto& stream, std::exception_ptr error) {
     stream.collectError(std::move(context), std::move(error));
   }
@@ -904,15 +916,17 @@ struct KafkaSourceHandler final {
   using State = int;
   userver::engine::SingleUseEvent* done;
   std::string* observed;
-  int concurrency(auto&) { return 1; }
+  int concurrency(auto& stream) { check(stream, 1U); return 1; }
   servicelib::BeginResult<State> beginRequest(
-      servicelib::MessageContext context, auto&) {
+      servicelib::MessageContext context, auto& stream) {
+    check(stream, 4U);
     return {std::move(context), 0};
   }
   void consumeMessage(
-      servicelib::MessageContext, auto&, State&,
+      servicelib::MessageContext, auto& stream, State&,
       const servicelib::datasource::kafka::ConsumerMessage& message,
       auto result) {
+    check(stream, 8U);
     *observed = message.topic() + ":" + message.key() + ":" + message.value();
     message.commit();
     result.done();
@@ -921,8 +935,9 @@ struct KafkaSourceHandler final {
                            const int&) {
     return "result";
   }
-  void endRequest(servicelib::MessageContext, auto&, std::exception_ptr error,
+  void endRequest(servicelib::MessageContext, auto& stream, std::exception_ptr error,
                   State&) noexcept {
+    check(stream, 16U);
     EXPECT_FALSE(error);
     done->Send();
   }
@@ -934,15 +949,18 @@ UTEST(KafkaDataSource, CopiesRecordAndExposesUserverCommit) {
   userver::engine::SingleUseEvent done;
   std::string observed;
   TestSourceInput<std::string, int> input{false};
+  std::atomic<unsigned> callbacks{0};
   auto endpoint = servicelib::datasource::kafka::Endpoint<
       std::string, int, KafkaSourceHandler>::make(
-      environment, input, consumer, KafkaSourceHandler{&done, &observed});
+      environment, input, consumer,
+      KafkaSourceHandler{environment, input, callbacks, &done, &observed});
   endpoint->start(servicelib::Context{});
   done.Wait();
   endpoint->stop(servicelib::Context{});
   EXPECT_EQ(observed, "events:key:payload");
   EXPECT_EQ(static_cast<servicelib::testmetrics::TestMetrics&>(environment.getMetrics()).counter("broker_endpoint.source_observations_total", {{"protocol", "kafka"}, {"connector", "kafka"}, {"endpoint", "kafka-messages"}, {"observation", "received"}}).count(), 1);
   EXPECT_TRUE(consumer.committed.load());
+  EXPECT_EQ(callbacks.load(), 31U);
 }
 
 class CorrelatedKafkaInput final : public TestSourceStreamBase {
@@ -966,8 +984,17 @@ class CorrelatedKafkaInput final : public TestSourceStreamBase {
 };
 
 struct CorrelatedKafkaHandler final {
+  servicelib::IServiceEnvironment& expectedEnvironment;
+  servicelib::StreamBase& expectedInput;
+  std::atomic<unsigned>& callbacks;
+  void check(auto& stream, unsigned callback) const {
+    EXPECT_EQ(&stream.stream(), &expectedInput);
+    EXPECT_EQ(&stream.environment(), &expectedEnvironment);
+    EXPECT_EQ(&stream.logger(), &expectedEnvironment.getLogger());
+    callbacks.fetch_or(callback);
+  }
   std::optional<servicelib::datasource::kafka::CheckpointOffsets> restoreCheckpoint(
-      servicelib::MessageContext, auto&) const { return std::nullopt; }
+      servicelib::MessageContext, auto& stream) const { check(stream, 2U); return std::nullopt; }
   void onError(servicelib::MessageContext context, auto& stream, std::exception_ptr error) {
     stream.collectError(std::move(context), std::move(error));
   }
@@ -975,9 +1002,10 @@ struct CorrelatedKafkaHandler final {
   using State = int;
   userver::engine::SingleUseEvent* done;
   std::vector<std::string>* events;
-  int concurrency(auto&) { return 1; }
+  int concurrency(auto& stream) { check(stream, 1U); return 1; }
   servicelib::BeginResult<State> beginRequest(servicelib::MessageContext context,
-                                             auto&) {
+                                             auto& stream) {
+    check(stream, 4U);
     events->push_back("begin");
     return {std::move(context), 0};
   }
@@ -985,9 +1013,11 @@ struct CorrelatedKafkaHandler final {
                       const servicelib::datasource::kafka::ConsumerMessage& message,
                       servicelib::datasource::localsource::ResultContext<
                           State, std::string, int, std::exception_ptr> result) {
-    // Explicit legacy type above verifies source compatibility for handlers.
-    result.setResultCallback("result", [message, result, events = events, calls = 0](
-        servicelib::MessageContext, auto&, State&, const int&) mutable {
+    check(stream, 8U);
+    // Explicit ResultContext type verifies the native callback contract.
+    result.setResultCallback("result", [this, message, result, events = events, calls = 0](
+        servicelib::MessageContext, auto& callbackStream, State&, const int&) mutable {
+      check(callbackStream, 64U);
       events->push_back("result" + std::to_string(++calls));
       if (calls != 2) return false;
       message.commit();
@@ -998,11 +1028,13 @@ struct CorrelatedKafkaHandler final {
     stream.collect(std::move(context), std::string{"second"});
     events->push_back("consume");
   }
-  std::string getMessageId(servicelib::MessageContext, auto&, State&, const int&) {
+  std::string getMessageId(servicelib::MessageContext, auto& stream, State&, const int&) {
+    check(stream, 32U);
     return "result";
   }
-  void endRequest(servicelib::MessageContext, auto&, std::exception_ptr error,
+  void endRequest(servicelib::MessageContext, auto& stream, std::exception_ptr error,
                   State&) noexcept {
+    check(stream, 16U);
     EXPECT_FALSE(error);
     events->push_back("end");
     done->Send();
@@ -1019,13 +1051,15 @@ UTEST(KafkaDataSource, RetainsCallbackAndRejectsResultsAfterCompletion) {
   userver::engine::SingleUseEvent done;
   std::vector<std::string> events;
   CorrelatedKafkaInput input;
+  std::atomic<unsigned> callbacks{0};
   auto endpoint = servicelib::datasource::kafka::Endpoint<
       std::string, int, CorrelatedKafkaHandler>::make(
-      environment, input, consumer, CorrelatedKafkaHandler{&done, &events});
+      environment, input, consumer, CorrelatedKafkaHandler{environment, input, callbacks, &done, &events});
   endpoint->start(servicelib::Context{});
   done.Wait();
   endpoint->stop(servicelib::Context{});
   EXPECT_TRUE(consumer.committed.load());
+  EXPECT_EQ(callbacks.load(), 127U);
   input.resultConsumer(input.lastContext, servicelib::Payload<int>::make(3));
   EXPECT_EQ(events, (std::vector<std::string>{
       "begin", "result1", "result2", "consume", "end"}));
