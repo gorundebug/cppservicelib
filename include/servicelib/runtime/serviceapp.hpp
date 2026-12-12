@@ -538,6 +538,7 @@ class ServiceApp
 
  public:
   void stop(Context context) {
+    this->closeConfigListeners();
     if (const auto service = this->getServiceConfigSnapshot();
         service && service->shutdownTimeout > 0) {
       context = context.bounded(std::chrono::milliseconds{service->shutdownTimeout});

@@ -634,3 +634,36 @@ pool:
   EXPECT_EQ(
       loader.GetRuntimeConfig()->GetPoolByName("test-pool")->executorsCount, 4);
 }
+
+UTEST(ConfigLoader, ConfigListenersObserveAcceptedSnapshotsUntilStop) {
+
+  using namespace servicelib::config;
+  const TestConfig initial_config;
+  const TestConfig next_config;
+  const auto initial = std::make_shared<const RuntimeConfig>(initial_config);
+  const auto next = std::make_shared<const RuntimeConfig>(next_config);
+  RuntimeConfigRegistry::Publish(initial);
+  auto group = std::make_shared<detail::ConfigListenerGroup>();
+  RuntimeConfigRegistry::RegisterListenerGroup(group);
+  std::vector<std::string> calls;
+  group->Add([&](auto snapshot) {
+    EXPECT_TRUE(snapshot == next);
+    EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == snapshot);
+    calls.push_back("first");
+    group->Add([&](auto) { calls.push_back("late"); });
+  });
+  group->Add([](auto) { throw std::runtime_error("observer failure"); });
+  group->Add([&](auto) { calls.push_back("last"); });
+  EXPECT_TRUE(calls.empty());
+  EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == initial);
+  RuntimeConfigRegistry::Publish(next);
+  EXPECT_TRUE((calls == std::vector<std::string>{"first", "last"}));
+  calls.clear();
+  RuntimeConfigRegistry::Publish(next);
+  EXPECT_TRUE((calls == std::vector<std::string>{"first", "last", "late"}));
+  group->Close();
+  calls.clear();
+  RuntimeConfigRegistry::Publish(initial);
+  EXPECT_TRUE(calls.empty());
+  RuntimeConfigRegistry::Publish(nullptr);
+}
