@@ -18,10 +18,12 @@
 #include <string>
 #include <string_view>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 
 #include <userver/engine/async.hpp>
+#include <userver/engine/task/cancel.hpp>
 #include <userver/engine/mutex.hpp>
 #include <userver/engine/condition_variable.hpp>
 #include <userver/engine/single_consumer_event.hpp>
@@ -30,6 +32,7 @@
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/payload.hpp>
 #include <servicelib/runtime/schedule.hpp>
+#include <servicelib/datasource/cron/context.hpp>
 
 namespace servicelib {
 template <typename T, typename R, typename E, typename Context>
@@ -134,10 +137,33 @@ class ResultWaiter final {
   }
 
   void wait(const std::string& streamId,
-            const std::shared_ptr<Pending>& pending) {
-    if (!pending->completed.WaitForEvent()) {
+            const std::shared_ptr<Pending>& pending,
+            const Context* context = nullptr) {
+    using Callback = std::stop_callback<std::function<void()>>;
+    std::vector<std::unique_ptr<Callback>> callbacks;
+    if (context) {
+      const auto subscribe = [&](std::stop_token token) {
+        if (token.stop_possible()) {
+          callbacks.push_back(std::make_unique<Callback>(token, [pending] {
+            pending->completed.Send();
+          }));
+        }
+      };
+      subscribe(context->stopToken());
+      for (const auto& token : context->externalStopTokens()) subscribe(token);
+    }
+    if (!pending->done.load(std::memory_order_acquire)) {
+      if (context && context->deadline()) {
+        static_cast<void>(pending->completed.WaitForEventUntil(
+            userver::engine::Deadline::FromTimePoint(*context->deadline())));
+      } else {
+        static_cast<void>(pending->completed.WaitForEvent());
+      }
+    }
+    if (!pending->done.load(std::memory_order_acquire)) {
       erase(streamId, pending);
-      throw std::runtime_error("cron result wait was cancelled");
+      throw std::system_error(std::make_error_code(std::errc::operation_canceled),
+                              "cron result wait cancelled or expired");
     }
     erase(streamId, pending);
   }
@@ -159,22 +185,6 @@ class ResultWaiter final {
   std::unordered_map<std::string, std::shared_ptr<Pending>> pending_;
 };
 
-template <typename T, typename InputStreamType>
-class ScheduleCollector final {
- public:
-  explicit ScheduleCollector(InputStreamType& input) noexcept : input_(input) {}
-
-  void out(MessageContext context, T&& value) {
-    input_.consume(std::move(context), Payload<T>::make(std::move(value)));
-  }
-
-  void out(MessageContext context, const T& value) {
-    input_.consume(std::move(context), Payload<T>::make(value));
-  }
-
- private:
-  InputStreamType& input_;
-};
 
 }  // namespace detail
 
@@ -186,28 +196,47 @@ class Endpoint final {
  public:
   using Output = std::function<void(MessageContext, Payload<ScheduleTrigger>)>;
 
-  template <typename T, typename R, typename E, typename StreamContext,
+  template <typename T, typename R, typename E, typename ExecutionContext,
             typename Function>
   static std::shared_ptr<Endpoint> make(IServiceEnvironment& environment,
-                                        InputStream<T, R, E, StreamContext>& input,
+                                        InputStream<T, R, E, ExecutionContext>& input,
                                         Function& function) {
-    using InputStreamType = InputStream<T, R, E, StreamContext>;
+    using InputStreamType = InputStream<T, R, E, ExecutionContext>;
     const bool hasResult = input.getResultStream() != nullptr;
     auto waiter = std::make_shared<detail::ResultWaiter>();
     auto endpoint = std::shared_ptr<Endpoint>(new Endpoint(
         environment, input.getEndpointId(), hasResult, waiter,
-        [input = &input, function = &function, waiter, hasResult](
+        [input = &input, function = &function, waiter, hasResult, &environment](
             MessageContext context, Payload<ScheduleTrigger> trigger) {
+          std::atomic<bool> accepting{true};
+          StreamContext<InputStreamType, T, R, E> sc(
+              *input, environment,
+              [input, &accepting](MessageContext work, Payload<T> value) {
+                if (accepting.load()) input->consume(std::move(work), std::move(value));
+              },
+              [input, &accepting](MessageContext work, Payload<E> value) {
+                if (accepting.load()) input->getErrorStream().emit(std::move(work), std::move(value));
+              });
+          // As with other source endpoints, a rejected Begin owns its partial cleanup.
+          auto begun = function->beginRequest(context, sc);
+          context = begun.context;
           const std::string streamId{context.streamId()};
-          auto pending = hasResult ? waiter->begin(streamId) : nullptr;
-          detail::ScheduleCollector<T, InputStreamType> out(*input);
+          std::shared_ptr<detail::ResultWaiter::Pending> pending;
+          std::exception_ptr failure;
           try {
-            (*function)(std::move(context), trigger.get(), std::move(out));
-            if (pending) waiter->wait(streamId, pending);
+            if (context.cancelled()) throw std::system_error(
+                std::make_error_code(std::errc::operation_canceled), "cron request cancelled");
+            if (hasResult) pending = waiter->begin(streamId);
+            function->consumeMessage(context, sc, begun.state, trigger.get());
+            if (pending) waiter->wait(streamId, pending, &context);
           } catch (...) {
             if (pending) waiter->cancel(streamId, pending);
-            throw;
+            failure = std::current_exception();
           }
+          accepting.store(false);
+          userver::engine::TaskCancellationBlocker cancellationBlocker;
+          function->endRequest(context, sc, failure, begun.state);
+          if (failure) std::rethrow_exception(failure);
         }));
     if (hasResult) {
       input.setResultConsumer(

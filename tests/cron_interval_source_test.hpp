@@ -52,6 +52,38 @@ class Environment final : public servicelib::IRuntimeEnvironment {
   std::shared_ptr<const servicelib::config::RuntimeConfig> runtime_;
 };
 
+template <typename Body>
+class ScheduleHandler final {
+ public:
+  using State = int;
+  Body body;
+  std::atomic<unsigned>& ends;
+
+  servicelib::BeginResult<State> beginRequest(
+      servicelib::MessageContext context, auto& sc) const {
+    EXPECT_EQ(sc.stream().getName(), "maintenance");
+    EXPECT_EQ(&sc.logger(), &sc.environment().getLogger());
+    EXPECT_NE(sc.environment().getRuntimeConfigSnapshot(), nullptr);
+    return servicelib::BeginResult<State>{std::move(context), 42};
+  }
+
+  void consumeMessage(
+      servicelib::MessageContext context, auto& sc, State& state,
+      const servicelib::ScheduleTrigger& trigger) const {
+    EXPECT_EQ(state, 42);
+    EXPECT_EQ(sc.stream().getEndpointId(), 1);
+    body(std::move(context), trigger);
+  }
+
+  void endRequest(
+      servicelib::MessageContext, auto& sc, std::exception_ptr, State& state) const {
+    EXPECT_EQ(state, 42);
+    EXPECT_EQ(sc.stream().getName(), "maintenance");
+    ends.fetch_add(1);
+    
+  }
+};
+
 class DirectContext final {
  public:
   struct InputInvocation {};
@@ -86,13 +118,14 @@ UTEST(CronDataSource, IntervalSourceUsesCorrelatedResultAndPreservesOwner) {
   const auto owner = servicelib::Context{}.withStopToken(cancellation.get_token())
                          .bounded(seconds{5}).withSampling(true);
   std::atomic<unsigned> calls{0};
+  std::atomic<unsigned> ends{0};
   std::mutex mutex;
   std::vector<system_clock::time_point> scheduled;
   std::vector<std::string> streamIds;
   userver::engine::SingleConsumerEvent release;
+  std::vector<userver::engine::TaskWithResult<void>> delayed;
   auto function = [&](servicelib::MessageContext context,
-                      const servicelib::ScheduleTrigger& trigger,
-                      [[maybe_unused]] auto collector) {
+                      const servicelib::ScheduleTrigger& trigger) {
     EXPECT_EQ(context.deadline(), owner.deadline());
     EXPECT_TRUE(context.samplingEnabled());
     EXPECT_FALSE(context.streamId().empty());
@@ -104,12 +137,18 @@ UTEST(CronDataSource, IntervalSourceUsesCorrelatedResultAndPreservesOwner) {
     }
     const auto invocation = calls.fetch_add(1);
     if (invocation == 2) {
-      EXPECT_TRUE(release.WaitForEvent());
+      delayed.push_back(userver::engine::AsyncNoTracing(
+          [context, result = result.get(), &release] {
+            EXPECT_TRUE(release.WaitForEvent());
+            result->consume(context, servicelib::Payload<int>::make(1));
+          }));
+      return;
     }
     // Complete via Input's real result link, not ResultWaiter test internals.
     result->consume(context, servicelib::Payload<int>::make(1));
   };
-  auto endpoint = servicelib::datasource::cron::Endpoint::make(environment, *input, function);
+  ScheduleHandler handler{function, ends};
+  auto endpoint = servicelib::datasource::cron::Endpoint::make(environment, *input, handler);
   auto source = servicelib::datasource::cron::LibcronDataSource::make(environment, 1);
   source->addEndpoint(endpoint);
   
@@ -124,6 +163,7 @@ UTEST(CronDataSource, IntervalSourceUsesCorrelatedResultAndPreservesOwner) {
   EXPECT_TRUE(waitForCalls(3));
   userver::engine::SleepFor(milliseconds{250});
   EXPECT_EQ(calls.load(), 3U);
+  EXPECT_EQ(ends.load(), 2U);  // Consume returned; the graph has not replied.
   EXPECT_THROW(source->stop(servicelib::Context{}.bounded(milliseconds{5})), std::runtime_error);
   EXPECT_THROW(source->start(owner), std::logic_error);
   release.Send();
@@ -136,6 +176,8 @@ UTEST(CronDataSource, IntervalSourceUsesCorrelatedResultAndPreservesOwner) {
   const auto stoppedCalls = calls.load();
   userver::engine::SleepFor(milliseconds{120});
   EXPECT_EQ(calls.load(), stoppedCalls);
+  for (auto& task : delayed) task.Get();
+  EXPECT_EQ(ends.load(), calls.load());
   std::lock_guard lock(mutex);
   ASSERT_GE(scheduled.size(), 6U);
   for (std::size_t index = 1; index < scheduled.size(); ++index) {

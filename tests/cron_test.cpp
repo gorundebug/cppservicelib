@@ -105,6 +105,22 @@ UTEST(CronDataSource, OccurrencePreservesOwnerDeadlineSamplingAndCancellation) {
   EXPECT_TRUE(notified);
 }
 
+UTEST(CronDataSource, CorrelatedWaitHonorsRequestCancellationAndDeadline) {
+  servicelib::datasource::cron::detail::ResultWaiter waiter;
+  std::stop_source stop;
+  const auto cancelled = servicelib::Context{}.withStopToken(stop.get_token());
+  stop.request_stop();
+  const auto expired = servicelib::Context{}.withDeadline(
+      std::chrono::steady_clock::now());
+  for (const auto* context : {&cancelled, &expired}) {
+    auto pending = waiter.begin("retry");
+    EXPECT_THROW(waiter.wait("retry", pending, context), std::system_error);
+    pending = waiter.begin("retry");
+    static_cast<void>(waiter.complete("retry"));
+    EXPECT_NO_THROW(waiter.wait("retry", pending, context));
+  }
+}
+
 UTEST(CronDataSource, OccurrencePreservesEveryExternalCancellation) {
   for (int cancelled = 0; cancelled < 2; ++cancelled) {
     std::stop_source first, second;
