@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -20,6 +21,8 @@
 #include <userver/kafka/impl/configuration.hpp>
 #include <userver/kafka/headers.hpp>
 #include <userver/kafka/producer.hpp>
+#include <userver/engine/mutex.hpp>
+#include <userver/engine/task/cancel.hpp>
 #include <userver/utils/statistics/entry.hpp>
 #include <userver/utils/statistics/storage.hpp>
 #include <userver/utils/statistics/writer.hpp>
@@ -33,6 +36,7 @@
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/environment/tracing/tracing.hpp>
 #include <servicelib/runtime/detail/kafka_admin.hpp>
+#include <servicelib/datasource/detail/request_admission.hpp>
 
 namespace servicelib::datasink::kafka {
 
@@ -239,6 +243,8 @@ class Endpoint final {
                  endpointName_) {}
 
   void start(Context) {
+    std::unique_lock lifecycle(lifecycleMutex_);
+    if (drained_) throw std::logic_error("Kafka endpoint cannot restart after drain");
     const auto endpoint = endpointConfig(environment_, endpointId_);
     if (!endpoint.enabled) {
       enabled_.store(false, std::memory_order_release);
@@ -258,13 +264,24 @@ class Endpoint final {
     enabled_.store(true, std::memory_order_release);
   }
   void stop(Context context) {
+    // Buffer ownership outlives a cancelled shutdown request. Serialize Stop
+    // callers without blocking a native task-processor thread.
+    userver::engine::TaskCancellationBlocker cancellationBlocker;
+    std::unique_lock lifecycle(lifecycleMutex_);
+    if (drained_) return;
     enabled_.store(false, std::memory_order_release);
+    // An accepted handler may still be about to admit its delivery task.
+    // No lock is held across user callbacks or graph re-entry.
+    admission_.closeAndWait();
     // userver::kafka::Producer::Send does not copy the key or payload.  Its
     // coroutine keeps those buffers alive until librdkafka reports delivery.
     // Cancelling the wrapper task can therefore release the buffers while the
     // broker thread is still sending them.  Stop accepting new messages and
     // drain the already accepted deliveries instead.
-    tasks_.WaitAndDisposeSlow();
+    // A delivery callback may synchronously emit into this sink again;
+    // admission is already closed and that emission cannot admit more tasks.
+    tasks_.CloseAndWaitDebug();
+    drained_ = true;
     // Stock Send retains borrowed buffers until native completion. We cannot
     // abandon that ownership safely, but an overrun must not report success.
     if (context.cancelled()) {
@@ -273,7 +290,8 @@ class Endpoint final {
   }
 
   void consume(MessageContext context, Payload<T> payload) {
-    if (!enabled_.load(std::memory_order_acquire)) return;
+    auto admission = admission_.acquire();
+    if (!admission || !enabled_.load(std::memory_order_acquire)) return;
     auto startedSpan = startTrace(context);
     auto streamId = handler_.getStreamId(context, payload.get());
     context = std::move(context).withStreamId(std::move(streamId));
@@ -408,6 +426,9 @@ class Endpoint final {
 
   IServiceEnvironment& environment_;
   int endpointId_;
+  userver::engine::Mutex lifecycleMutex_;
+  datasource::detail::RequestAdmission admission_;
+  bool drained_{false};
   std::atomic<bool> enabled_{false};
   std::string topic_;
   std::uint32_t partitionCount_;

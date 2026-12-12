@@ -1246,3 +1246,5 @@ UTEST(KafkaDataSink, ExpiredStopDrainsOwnedDeliveryBeforeReportingOverrun) {
   EXPECT_EQ(callbacks, 1);
   EXPECT_NO_THROW(endpoint.stop(servicelib::Context{}));
 }
+
+#include "kafka_sink_drain_test.hpp"

@@ -57,6 +57,20 @@ class RequestAdmission final {
     }
   }
 
+  // Operations holding borrowed native buffers cannot abandon ownership on a
+  // cancelled shutdown context. Close admission, join accepted handlers, then
+  // let the owner report its overrun after releasing those buffers.
+  void closeAndWait() {
+    userver::engine::TaskCancellationBlocker blocker;
+    std::unique_lock lock(mutex_);
+    state_.fetch_or(kClosed, std::memory_order_acq_rel);
+    while (state_.load(std::memory_order_acquire) != kClosed) {
+      static_cast<void>(changed_.Wait(lock, [&] {
+        return state_.load(std::memory_order_acquire) == kClosed;
+      }));
+    }
+  }
+
  private:
   void release() {
     auto state = state_.load(std::memory_order_acquire);
