@@ -1,3 +1,4 @@
+#include "../source_stream_metadata_probe.hpp"
 #include <filesystem>
 #include <fstream>
 #include "../publication_backend.hpp"
@@ -30,38 +31,46 @@ struct SourceHandler {
   std::shared_ptr<ps::detail::Event> ended;
   std::shared_ptr<std::optional<ps::Message>> retained;
   bool doneOnly{};
-  int concurrency(Stream&) { return 2; }
+  source_stream_metadata::Probe* metadata{};
+  int concurrency(Stream& stream) { if (metadata) metadata->check(stream, 1U); return 2; }
   void onError(MessageContext, Stream&, std::exception_ptr e) {
     std::rethrow_exception(e);
     return;
   }
-  BeginResult<State> beginRequest(MessageContext c, Stream&) {
+  BeginResult<State> beginRequest(MessageContext c, Stream& stream) {
+    if (metadata) metadata->check(stream, 2U);
     return BeginResult<State>{c, 0};
   }
-  std::string getMessageId(MessageContext, Stream&, State&,
+  std::string getMessageId(MessageContext, Stream& stream, State &,
                            const std::string& v) {
+    if (metadata) metadata->check(stream, 4U);
     return v;
   }
   void consumeMessage(
       MessageContext c, Stream& stream, State&, const ps::Message& m,
       datasource::pulsar::ResultContext<State, std::string, std::string>
           result) {
+    if (metadata) metadata->check(stream, 8U);
     *retained = m;
     if (doneOnly) {
       result.done();
       return;
     }
-    result.setResultCallback("result",
-                             [m, result](MessageContext owner, Stream&, State&,
-                                         const std::string&) mutable -> bool {
-                               pause(40);
-                               m.ack(owner);
-                               result.done();
-                               return true;
-                             });
+    result.setResultCallback(
+        "result",
+        [m, result, metadata = metadata](MessageContext owner,
+                                        Stream& callbackStream, State&,
+                                        const std::string&) mutable -> bool {
+          if (metadata) metadata->check(callbackStream, 16U);
+          pause(40);
+          m.ack(owner);
+          result.done();
+          return true;
+        });
     stream.collect(c, m.native().getDataAsString());
   }
-  void endRequest(MessageContext, Stream&, std::exception_ptr e, State&) {
+  void endRequest(MessageContext, Stream& stream, std::exception_ptr e, State&) {
+    if (metadata) metadata->check(stream, 32U);
     if (e) std::rethrow_exception(e);
     ended->Send();
     return;
@@ -295,16 +304,17 @@ void graph() {
       std::optional<datasink::pulsar::SinkMessage<std::string>>>();
   using Source =
       datasource::pulsar::Endpoint<std::string, std::string, SourceHandler>;
-  std::shared_ptr<Source> source;
-  source = Source::make(
-      env, 3, sourceClient, SourceHandler{sourceEnded, retainedSource},
+  source_stream_metadata::Input input{
       [&](MessageContext c, Payload<std::string> p) -> void {
         require(p.get() == "graph", "source graph payload");
         require(static_cast<testmetrics::TestMetrics&>(env.getMetrics()).gauge("datasource_endpoint.pending_requests", {{"protocol", "pulsar"}, {"connector", "pulsar"}, {"endpoint", "input"}}).value() == 1, "pending lifecycle entered before output");
         output->Send();
-        source->consumeResult(c, Payload<std::string>::make("result"));
-      },
-      true);
+        input.result(c, Payload<std::string>::make("result"));
+      }};
+  source_stream_metadata::Probe metadata{env, input};
+  auto source = Source::make(
+      env, input, sourceClient,
+      SourceHandler{sourceEnded, retainedSource, false, &metadata});
   int results = 0;
   TestSinkEndpointStream<std::string, std::string> stream(
       env, 5, [&](MessageContext c, Payload<std::string> p) -> void {
@@ -336,6 +346,7 @@ void graph() {
   require(output->IsReady(), "graph source delivery");
   source->stop(Context{}.bounded(std::chrono::seconds(3)));
   require(sourceEnded->IsReady(), "stop did not drain ACK callback");
+  require(metadata.callbacks.load() == 63U, "all source callbacks receive SDK metadata");
   sink.stop(Context{}.bounded(std::chrono::seconds(3)));
   require(results == 1, "delivery callback count");
   require(static_cast<testmetrics::TestMetrics&>(env.getMetrics()).counter("broker_endpoint.source_observations_total", {{"protocol", "pulsar"}, {"connector", "pulsar"}, {"endpoint", "input"}, {"observation", "received"}}).count() == 1, "source received count");
@@ -882,6 +893,7 @@ void publicationBoundaries() {
 }
 void tests() {
   const auto* mode = std::getenv("PULSAR_TEST_MODE");
+  if (mode && std::string(mode) == "graph") { graph(); return; }
   if (mode && std::string(mode) == "publication-cancel") { publicationCancellation(); return; }
 
   if (mode && std::string(mode) == "publication") { publicationBoundaries(); return; }

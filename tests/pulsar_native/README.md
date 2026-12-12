@@ -1,5 +1,13 @@
 # Pulsar userver native SDK acceptance
 
+For only the connected source/sink lifecycle, use `PULSAR_TEST_MODES=graph` with
+the existing `run.py` supervisor and native binary. It retains the supervisor's
+UUID namespace ownership and cleanup, without running the default fault suite.
+The graph case uses the SDK's input-aware factory and verifies context metadata
+in each successful callback; its input is a test double, not a generated whole
+service topology. Compile coverage and native runtime evidence are recorded
+separately in the coordinated release checklist.
+
 These tests use the implemented adapter, stock userver3.2 and official Apache
 Pulsar C++4.2.0. The earlier eligibility probe is not substituted for adapter tests.
 No upstream changes, native blocking TaskProcessor wrapper, custom reactor, or
