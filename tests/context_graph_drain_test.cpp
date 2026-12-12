@@ -47,7 +47,11 @@ UTEST(GraphDrainContext, EveryStopTokenInterruptsWithoutAbandoningGraph) {
       std::thread cancellation([&] { stops[selected].request_stop(); });
       cancellation.join();
       EXPECT_FALSE(waiting.Get());
+#ifdef NDEBUG
       EXPECT_THROW(graph.beginInputInvocation(), servicelib::StreamException);
+#else
+      EXPECT_DEATH(static_cast<void>(graph.beginInputInvocation()), "StreamException");
+#endif
       EXPECT_THROW(graph.startExecutionRuntime(), std::logic_error);
     }
   }

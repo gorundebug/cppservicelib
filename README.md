@@ -291,3 +291,8 @@ also cancels the request-local token carried by retained downstream message
 contexts before draining result callbacks. Cancellation remains cooperative;
 this is not forced interruption of arbitrary user code. The generated process
 shutdown guard separately enforces the configured shutdown budget.
+
+## Endpoint lifecycle
+
+[Endpoint lifecycle](docs/endpoint-lifecycle.md) describes Begin rejection, successful completion, result callbacks,
+Query resources, asynchronous delivery and bounded shutdown across connectors.

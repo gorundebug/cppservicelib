@@ -208,14 +208,13 @@ class Endpoint final {
         environment, input.getEndpointId(), hasResult, waiter,
         [input = &input, function = &function, waiter, hasResult, &environment](
             MessageContext context, Payload<ScheduleTrigger> trigger) {
-          std::atomic<bool> accepting{true};
           StreamContext<InputStreamType, T, R, E> sc(
               *input, environment,
-              [input, &accepting](MessageContext work, Payload<T> value) {
-                if (accepting.load()) input->consume(std::move(work), std::move(value));
+              [input](MessageContext work, Payload<T> value) {
+                input->consume(std::move(work), std::move(value));
               },
-              [input, &accepting](MessageContext work, Payload<E> value) {
-                if (accepting.load()) input->getErrorStream().emit(std::move(work), std::move(value));
+              [input](MessageContext work, Payload<E> value) {
+                input->getErrorStream().emit(std::move(work), std::move(value));
               });
           // As with other source endpoints, a rejected Begin owns its partial cleanup.
           auto begun = function->beginRequest(context, sc);
@@ -233,7 +232,6 @@ class Endpoint final {
             if (pending) waiter->cancel(streamId, pending);
             failure = std::current_exception();
           }
-          accepting.store(false);
           userver::engine::TaskCancellationBlocker cancellationBlocker;
           function->endRequest(context, sc, failure, begun.state);
           if (failure) std::rethrow_exception(failure);

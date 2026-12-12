@@ -186,6 +186,9 @@ class SinkMessage final {
          context = std::move(context), key = std::move(keyCopy),
          value = std::move(valueCopy),
          callback = std::move(callback)]() mutable {
+          // Producer::Send borrows these buffers until native delivery completes.
+          // Stop may request task cancellation, but must not release them early.
+          userver::engine::TaskCancellationBlocker deliveryCancellationBlocker;
           DeliveryResult delivery;
           try {
             delivery = sendFunction(std::move(key), std::move(value),
@@ -280,7 +283,7 @@ class Endpoint final {
     // drain the already accepted deliveries instead.
     // A delivery callback may synchronously emit into this sink again;
     // admission is already closed and that emission cannot admit more tasks.
-    tasks_.CloseAndWaitDebug();
+    tasks_.CancelAndWait();
     drained_ = true;
     // Stock Send retains borrowed buffers until native completion. We cannot
     // abandon that ownership safely, but an overrun must not report success.

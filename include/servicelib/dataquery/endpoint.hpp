@@ -42,7 +42,7 @@ struct BeginRequest final {
 
 // Handler supplies State, beginRequest and endRequest. Operation executes native
 // I/O and closes its cursor/body before returning, including when it throws.
-// End receives nullptr only if beginRequest throws before returning state.
+// End runs only after successful beginRequest; failed begin owns partial cleanup.
 // StreamContext is supplied in every callback; no completion is emitted automatically.
 template <typename T, typename R, typename E, typename Handler, typename Operation>
 class Endpoint final {
@@ -69,11 +69,13 @@ class Endpoint final {
         });
     std::optional<BeginRequest<State>> begun;
     std::exception_ptr error;
+    bool began = false;
     try {
       begun.emplace(handler_.beginRequest(context, sc));
       context = begun->context;
       error = begun->error;
       if (!error) {
+        began = true;
         if (context.cancelled()) throw OperationCancelledError("Query cancelled");
         detail::runRequestTask(context, [&] {
           operation_.execute(context, sc, begun->state, payload.get(), handler_);
@@ -86,12 +88,12 @@ class Endpoint final {
       // from this catch scope. Finalize first without swallowing cancellation.
       observation.outcome(std::current_exception(), true);
       userver::engine::TaskCancellationBlocker cancellationBlocker;
-      handler_.endRequest(context, sc, std::current_exception(), begun ? &begun->state : nullptr);
+      if (began) handler_.endRequest(context, sc, std::current_exception(), &begun->state);
       throw;
     }
     observation.outcome(error, context.cancelled());
     userver::engine::TaskCancellationBlocker cancellationBlocker;
-    handler_.endRequest(context, sc, error, begun ? &begun->state : nullptr);
+    if (began) handler_.endRequest(context, sc, error, &begun->state);
   }
  private:
   QueryEndpointStream<T, R, E>& stream_;
