@@ -772,3 +772,4 @@ UTEST(GrpcConnectors, StopsDifferentIdsConcurrentlyAndWaitsForBoth) {
 #include "grpc_source_callback_drain_test.hpp"
 #include "grpc_failed_open_reentry_test.hpp"
 #include "grpc_sink_context_cancel_test.hpp"
+#include "grpc_stream_metadata_test.hpp"

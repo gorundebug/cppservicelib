@@ -365,6 +365,9 @@ class Endpoint : public IEndpoint {
 
  public:
   [[nodiscard]] int id() const noexcept override { return endpointId_; }
+  void bindStream(StreamBase& stream) {
+    streamContext_.bindStream(stream, environment_);
+  }
   void start(Context context) override {
     if (hasResult_) pending_.start(std::move(context));
   }
@@ -691,7 +694,9 @@ class EndpointConsumer final {
             input_.getResultStream() != nullptr,
             [input = &input_](MessageContext context, auto error) {
               input->consumeError(std::move(context), std::move(error));
-            })) {}
+            })) {
+    endpoint_->bindStream(input_);
+  }
 
   void bindResult() {
     auto* endpointObserver = endpoint_.get();
