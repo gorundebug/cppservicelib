@@ -41,6 +41,7 @@
 #include <userver/engine/task/local_variable.hpp>
 #include <userver/utils/assert.hpp>
 #include <userver/utils/fast_scope_guard.hpp>
+#include <userver/utils/impl/span_wrap_call.hpp>
 
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/pool/pool.hpp>
@@ -241,10 +242,11 @@ class DelayPoolImpl final : public IDelayPool {
     task->contextDeadlineWins = contextDeadlineWins;
     using SpanCall = userver::utils::impl::SpanWrapCall;
     if (state->tracingEnabled && task->ctx.samplingEnabled()) {
+      // Capture at admission using userver's factory/default inheritance policy,
+      // not a duplicated internal constructor signature.
       task->tracedCall = std::make_unique<SpanCall>(
-          runAt <= now ? "delay-pool-task" : "delay-pool-timer",
-          userver::utils::impl::SourceLocation::Current(),
-          SpanCall::HideSpan::kNo);
+          userver::utils::impl::SpanLazyPrvalue(
+              runAt <= now ? "delay-pool-task" : "delay-pool-timer"));
     } else if (const auto* baggage =
                    userver::baggage::kInheritedBaggage.GetOptional()) {
       // Baggage propagation is independent of tracing/sampling.
