@@ -83,6 +83,7 @@ class Endpoint final : public IEndpoint {
         [input = &input](MessageContext context, Payload<E> error) {
           input->consumeError(std::move(context), std::move(error));
         }, nullptr));
+    endpoint->streamContext_.bindStream(input, environment);
     if (input.getResultStream() != nullptr) {
       auto* endpointObserver = endpoint.get();
       input.setResultConsumer(

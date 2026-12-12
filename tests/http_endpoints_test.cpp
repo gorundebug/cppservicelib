@@ -982,3 +982,5 @@ UTEST_MT(HttpConnectors, StopsDifferentIdsConcurrentlyEvenIfOneFails, 1) {
 }
 
 }  // namespace
+
+#include "http_stream_metadata_test.hpp"

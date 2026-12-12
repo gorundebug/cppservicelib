@@ -1,3 +1,4 @@
+#include "test_source_stream_base.hpp"
 #include <nats/nats.h>
 #include <sstream>
 #include <servicelib/runtime/telemetry/userver/metrics.hpp>
@@ -105,11 +106,11 @@ struct NativeEnvironment : IRuntimeEnvironment {
   metrics::Metrics& getMetrics() override {return metrics;}
 };
 struct Outcome {bool accepted;};
-struct NativeInput {
+struct NativeInput : public TestSourceStreamBase {
   std::function<void(MessageContext,Payload<Outcome>)> result;
   std::function<void(MessageContext,Payload<std::string>)> output;
   int getEndpointId() const {return 1;}
-  std::size_t getConfigId() const {return 0;}
+  std::size_t getConfigId() const noexcept override {return 0;}
   const NativeInput* getResultStream() const {return this;}
   void setResultConsumer(decltype(result) fn) {result=std::move(fn);}
   void consume(MessageContext ctx,Payload<std::string> value) {output(ctx,std::move(value));}

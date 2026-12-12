@@ -1,3 +1,4 @@
+#include "test_source_stream_base.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -870,7 +871,7 @@ class FakeKafkaConsumer final
 };
 
 template <typename T, typename R, typename E = std::exception_ptr>
-class TestSourceInput final {
+class TestSourceInput final : public TestSourceStreamBase {
  public:
   explicit TestSourceInput(bool hasResult) : hasResult_(hasResult) {}
 
@@ -944,7 +945,7 @@ UTEST(KafkaDataSource, CopiesRecordAndExposesUserverCommit) {
   EXPECT_TRUE(consumer.committed.load());
 }
 
-class CorrelatedKafkaInput final {
+class CorrelatedKafkaInput final : public TestSourceStreamBase {
  public:
   int getEndpointId() const noexcept { return 3; }
   std::size_t getConfigId() const noexcept { return 0; }
