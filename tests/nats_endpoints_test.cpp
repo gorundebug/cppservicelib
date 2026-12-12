@@ -72,6 +72,7 @@ UTEST(Nats, NativeCoreAndJetStream) {
     const auto deadline=std::chrono::steady_clock::now()+5s;
     while ((messages<1 || results<1) && std::chrono::steady_clock::now()<deadline) userver::engine::SleepFor(5ms);
     source.stopAdmission(owner); source.waitForCallbacks(owner); source.stop(owner); sink.stop(owner);
+    source.stop(owner); sink.stop(owner); // Terminal native clients stop idempotently.
     EXPECT_EQ(messages,1);EXPECT_EQ(results,1);EXPECT_EQ(errors,0);
   }
 }
@@ -118,11 +119,21 @@ struct NativeInput : public TestSourceStreamBase {
 };
 struct NativeSourceHandler {
   using State=int;
+  IServiceEnvironment& expectedEnvironment;
+  StreamBase& expectedInput;
+  std::atomic<unsigned>& callbacks;
   std::atomic<int>* ended;
   bool acknowledge{true};
+  void check(auto& stream, unsigned callback) const {
+    EXPECT_EQ(&stream.stream(), &expectedInput);
+    EXPECT_EQ(&stream.environment(), &expectedEnvironment);
+    EXPECT_EQ(&stream.logger(), &expectedEnvironment.getLogger());
+    callbacks.fetch_or(callback);
+  }
   void onError(MessageContext ctx,auto& stream,std::exception_ptr error) {stream.collectError(ctx,error);}
-  BeginResult<State> beginRequest(MessageContext ctx,auto&) {return {ctx,0};}
+  BeginResult<State> beginRequest(MessageContext ctx,auto& stream) {check(stream, 2U); return {ctx,0};}
   void consumeMessage(MessageContext ctx,auto& stream,State&,const nats::ConsumerMessage& message,auto result) {
+    check(stream, 4U);
     if (message.jetStream() && acknowledge) {
       jsMsgMetaData* metadata{};
       ASSERT_EQ(natsMsg_GetMetaData(&metadata, message.native()), NATS_OK);
@@ -130,15 +141,16 @@ struct NativeSourceHandler {
       jsMsgMetaData_Destroy(metadata);
       if (attempts == 1) { message.nak(); result.done(); return; }
     }
-    result.setResultCallback("outcome",[message,result,acknowledge=acknowledge](MessageContext,auto&,State&,const Outcome& value) mutable {
+    result.setResultCallback("outcome",[this,message,result,acknowledge=acknowledge](MessageContext,auto& callbackStream,State&,const Outcome& value) mutable {
+      check(callbackStream, 16U);
       EXPECT_TRUE(value.accepted);
       if (message.jetStream() && acknowledge) message.doubleAck();
       result.done(); return true;
     });
     stream.collect(ctx,std::string{message.data()});
   }
-  std::string getMessageId(MessageContext,auto&,State&,const Outcome&) {return "outcome";}
-  void endRequest(MessageContext,auto&,std::exception_ptr error,State&) noexcept {EXPECT_FALSE(error);++*ended;}
+  std::string getMessageId(MessageContext,auto& stream,State&,const Outcome&) {check(stream, 8U); return "outcome";}
+  void endRequest(MessageContext,auto& stream,std::exception_ptr error,State&) noexcept {check(stream, 32U); EXPECT_FALSE(error);++*ended;}
 };
 struct NativeSinkHandler {
   using State=int;
@@ -176,7 +188,9 @@ UTEST(Nats, TypedSourceSinkResultLifecycle) {
     datasink::nats::Endpoint<std::string,Outcome,NativeSinkHandler> sink{sinkStream,outputClient,{}};
     input.output=[&](auto ctx,auto value){sink.consume(ctx,std::move(value));};
     std::atomic<int> ended{0};
-    auto source=datasource::nats::Endpoint<std::string,Outcome,NativeSourceHandler>::make(env,input,inputClient,NativeSourceHandler{&ended,acknowledge});
+    std::atomic<unsigned> callbacks{0};
+    auto source=datasource::nats::Endpoint<std::string,Outcome,NativeSourceHandler>::make(
+        env,input,inputClient,NativeSourceHandler{env,input,callbacks,&ended,acknowledge});
     Context owner;
     sink.start(owner);source->start(owner);
     auto injection=e;injection.durableName.clear();injection.createConsumer=false;
@@ -191,6 +205,7 @@ UTEST(Nats, TypedSourceSinkResultLifecycle) {
       EXPECT_EQ(env.metrics.counter("broker_endpoint.source_observations_total", {{"protocol", "jetstream"}, {"connector", "native"}, {"endpoint", "source"}, {"observation", "redelivered"}}).count(), acknowledge ? 1 : 0);
     }
     EXPECT_EQ(ended,expectedDeliveries);
+    EXPECT_EQ(callbacks.load(), 62U);
     EXPECT_EQ(env.metrics.counter("broker_endpoint.publication_outcomes_total", {{"protocol", kind==api::DataConnectorType::kJetStream ? "jetstream" : "nats"}, {"connector", "native"}, {"endpoint", "sink"}, {"outcome", kind==api::DataConnectorType::kJetStream ? "acknowledged" : "client-accepted"}}).count(), 1);
     if(kind==api::DataConnectorType::kJetStream && !acknowledge) {
       const auto pending=userver::engine::AsyncNoTracing(blocking,[&] {

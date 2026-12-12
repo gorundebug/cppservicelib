@@ -551,7 +551,7 @@ void Client::stop(Context context) {
   for(auto& cb:pending){DeliveryResult result;result.error=Error(NATS_CONNECTION_CLOSED);p.deliver(std::move(cb),std::move(result));}
   // Give admitted callbacks the remaining graceful-stop budget, then request
   // cooperative cancellation using the stock userver task storage.
-  if (waitForCallbacks(context.withDeadline(deadline))) p.tasks.WaitAndDisposeSlow();
+  if (waitForCallbacks(context.withDeadline(deadline))) p.tasks.CloseAndWaitDebug();
   else p.tasks.CancelAndWait();
   natsSubscription_Destroy(p.subscription); p.subscription=nullptr;
   jsCtx_Destroy(p.js);p.js=nullptr;
