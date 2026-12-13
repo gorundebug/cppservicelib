@@ -35,12 +35,9 @@ struct PoolConfig {
   std::string name;
   int executorsCount{};
   int queueCapacity{};
-  PropertiesMap properties;
+  PropertiesReader properties;
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 inline PoolConfig Parse(const userver::formats::yaml::Value& value,
@@ -57,12 +54,9 @@ inline PoolConfig Parse(const userver::formats::yaml::Value& value,
 struct ModuleConfig {
   std::string name;
   std::string path;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 inline ModuleConfig Parse(const userver::formats::yaml::Value& value,
@@ -95,12 +89,9 @@ struct ServiceConfig {
   std::string modulePath;
   int shutdownTimeout{};
   std::string statusHandler;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 inline ServiceConfig Parse(const userver::formats::yaml::Value& value,
@@ -178,10 +169,7 @@ class IConfig {
   virtual std::vector<const LinkConfig*> GetLinks() const = 0;
   virtual std::vector<const ModuleConfig*> GetModules() const = 0;
   virtual std::vector<const TypeConfig*> GetTypes() const = 0;
-  virtual const userver::formats::yaml::Value* GetProperty(
-      const std::string&) const {
-    return nullptr;
-  }
+  virtual PropertiesReader Properties() const { return {}; }
 };
 
 // Аналог Go LinkID.
@@ -202,6 +190,7 @@ struct LinkIDHash {
 // config должен жить не меньше RuntimeConfig (хранится по ссылке, не владеет).
 class RuntimeConfig {
  public:
+  std::uint64_t Generation() const noexcept { return generation_; }
   explicit RuntimeConfig(const IConfig& config) : config_(config) {
     for (const auto& stream : config_.GetStreams()) {
       InsertUnique(streamsByName_, stream.GetName(), stream,
@@ -317,6 +306,8 @@ class RuntimeConfig {
   }
 
  private:
+  inline static std::atomic<std::uint64_t> next_generation_{};
+  std::uint64_t generation_{++next_generation_};
   template <typename Map, typename Key, typename Value>
   static void InsertUnique(Map& map, Key&& key, Value&& value,
                            const std::string& error_msg) {
@@ -349,8 +340,7 @@ class RuntimeConfigRegistry final {
  public:
   static void Publish(std::shared_ptr<const RuntimeConfig> config) {
     const std::lock_guard publication(publication_mutex_);
-    current_.store(config, std::memory_order_release);
-    if (!config) return;
+    if (!config) { current_.store(nullptr, std::memory_order_release); return; }
     std::vector<std::shared_ptr<detail::ConfigListenerGroup>> groups;
     {
       const std::lock_guard lock(listeners_mutex_);
@@ -359,7 +349,14 @@ class RuntimeConfigRegistry final {
         else { it = listeners_.erase(it); }
       }
     }
-    for (const auto& group : groups) group->Notify(config);
+    std::vector<detail::ConfigListenerGroup::Pass> passes;
+    passes.reserve(groups.size());
+    for (const auto& group : groups) passes.push_back(group->Begin());
+    bool accepted = true;
+    for (const auto& pass : passes) if (!pass.Verify(config)) accepted = false;
+    if (!accepted) throw std::invalid_argument("configuration verification rejected candidate");
+    current_.store(config, std::memory_order_release);
+    for (const auto& pass : passes) pass.Apply(config);
   }
 
   static void RegisterListenerGroup(const std::shared_ptr<detail::ConfigListenerGroup>& group) {

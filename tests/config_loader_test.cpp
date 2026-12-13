@@ -542,7 +542,7 @@ pool:
   EXPECT_EQ(originalConfig->GetPoolByName("test-pool")->executorsCount, 4);
 }
 
-UTEST(ConfigLoader, ReloadCallbackFailureDoesNotTurnSuccessIntoRetry) {
+UTEST(ConfigLoader, ReloadVerificationFailureKeepsPreviousSnapshot) {
   ConfigLoaderFixture fixture;
   const auto basePath = fixture.WriteFile("base.yaml", R"(
 pool:
@@ -572,10 +572,10 @@ pool:
 
   userver::engine::SleepFor(300ms);
 
-  EXPECT_EQ(callbackCount.load(std::memory_order_relaxed), 1);
+  EXPECT_GT(callbackCount.load(std::memory_order_relaxed), 0);
   EXPECT_EQ(
       loader.GetRuntimeConfig()->GetPoolByName("test-pool")->executorsCount,
-      11);
+      4);
 }
 
 UTEST(ConfigLoader, HotReloadDoesNothingWithoutOverridePath) {
@@ -647,25 +647,33 @@ UTEST(ConfigLoader, ConfigListenersObserveAcceptedSnapshotsUntilStop) {
   auto group = std::make_shared<detail::ConfigListenerGroup>();
   RuntimeConfigRegistry::RegisterListenerGroup(group);
   std::vector<std::string> calls;
-  group->Add([&](auto snapshot) {
-    EXPECT_TRUE(snapshot == next);
-    EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == snapshot);
-    calls.push_back("first");
-    group->Add([&](auto) { calls.push_back("late"); });
-  });
-  group->Add([](auto) { throw std::runtime_error("observer failure"); });
-  group->Add([&](auto) { calls.push_back("last"); });
-  EXPECT_TRUE(calls.empty());
-  EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == initial);
+  bool reject = true, panic_verify = false;
+  group->Add({[&](auto snapshot) -> std::optional<std::string> {
+    EXPECT_TRUE(snapshot == next); EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == initial);
+    calls.push_back("verify:first");
+    if (panic_verify) throw std::runtime_error("invalid");
+    if (reject) return "invalid";
+    return std::nullopt;
+  }, [&](auto snapshot) { EXPECT_TRUE(snapshot == next); calls.push_back("apply:first"); }});
+  group->Add({[&](auto) -> std::optional<std::string> { calls.push_back("verify:last"); return std::nullopt; },
+              [&](auto) { calls.push_back("apply:last"); }});
+  for (bool panic : {false,true}) {
+    panic_verify = panic;
+    bool rejected = false;
+    try { RuntimeConfigRegistry::Publish(next); } catch (const std::invalid_argument&) { rejected = true; }
+    EXPECT_TRUE(rejected); EXPECT_TRUE(RuntimeConfigRegistry::Snapshot() == initial);
+    EXPECT_TRUE((calls == std::vector<std::string>{"verify:first","verify:last"})); calls.clear();
+  }
+  reject = false; panic_verify = false;
   RuntimeConfigRegistry::Publish(next);
-  EXPECT_TRUE((calls == std::vector<std::string>{"first", "last"}));
-  calls.clear();
-  RuntimeConfigRegistry::Publish(next);
-  EXPECT_TRUE((calls == std::vector<std::string>{"first", "last", "late"}));
+  EXPECT_TRUE((calls == std::vector<std::string>{"verify:first","verify:last","apply:first","apply:last"}));
   group->Close();
-  calls.clear();
-  RuntimeConfigRegistry::Publish(initial);
-  EXPECT_TRUE(calls.empty());
+  auto broken = std::make_shared<detail::ConfigListenerGroup>();
+  RuntimeConfigRegistry::RegisterListenerGroup(broken);
+  broken->Add({[](auto) -> std::optional<std::string> { return std::nullopt; }, [](auto) { throw std::runtime_error("impossible"); }});
+  bool propagated = false;
+  try { RuntimeConfigRegistry::Publish(initial); } catch (const ConfigApplyContractError&) { propagated = true; }
+  EXPECT_TRUE(propagated); broken->Close();
   RuntimeConfigRegistry::Publish(nullptr);
 }
 

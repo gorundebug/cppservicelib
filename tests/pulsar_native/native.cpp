@@ -781,7 +781,7 @@ void configChecks() {
           "http://localhost\nadminToken: runtime-secret\n"),
       userver::formats::parse::To<config::PulsarDataConnectorConfig>{});
   require(parsed.adminToken == "runtime-secret" &&
-              !parsed.GetProperty("adminToken"),
+              !parsed.Properties().Has("adminToken"),
           "adminToken spilled into properties");
   ps::Headers h{{"X-Stream-ID", "old"}, {"Caller", "kept"}};
   ps::InjectContext(MessageContext{}.withStreamId("new"), h, false);

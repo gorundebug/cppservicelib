@@ -26,7 +26,7 @@ struct QueryConfig final : IConfig {
 
 TEST(QueryStatus, PublishesEndpointOnceWithoutCredentialsOrApplicationProperties) {
   QueryConfig config;
-  config.connector.properties.emplace("applicationToken", userver::formats::yaml::FromString("private-token"));
+  config.connector.properties.Set("applicationToken", servicelib::config::PropertyValue(std::string("private-token")));
   RuntimeConfig runtime(config);
   const auto text = servicelib::status::MakeGraphYaml(runtime);
   const auto yaml = userver::formats::yaml::FromString(text);

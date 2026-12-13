@@ -261,9 +261,11 @@ class ConfigLoader final {
     std::shared_ptr<const LoadedConfig> loaded;
     try {
       loaded = std::make_shared<const LoadedConfig>(LoadOnce());
+      if (onReload_) onReload_(RuntimeConfigView(loaded));
       state_.Assign(loaded);
       RecordWatchedMtime();
       IncBestEffort(reloadSuccessCounter_);
+    } catch (const ConfigApplyContractError&) { throw;
     } catch (const std::exception& e) {
       // Deliberately does not update the recorded mtime here: the next
       // tick will see the same "changed" state and retry, rather than
@@ -280,27 +282,6 @@ class ConfigLoader final {
       return;
     }
 
-    if (onReload_) {
-      try {
-        onReload_(RuntimeConfigView(loaded));
-      } catch (const std::exception& e) {
-        // Publication has already succeeded. A consumer callback failure is
-        // operationally separate from a config reload failure and must not
-        // produce both success and error for the same reload.
-        try {
-          logger_.warn(
-              "config reload callback failed",
-              {log::Field::Str("service", serviceName_), log::Field::Err(e)});
-        } catch (...) {
-        }
-      } catch (...) {
-        try {
-          logger_.warn("config reload callback failed",
-                       {log::Field::Str("service", serviceName_)});
-        } catch (...) {
-        }
-      }
-    }
   }
 
   static void IncBestEffort(

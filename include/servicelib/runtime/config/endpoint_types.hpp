@@ -39,16 +39,13 @@ struct HttpEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kHTTP;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct GrpcEndpointConfig {
@@ -64,16 +61,13 @@ struct GrpcEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kGRPC;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct KafkaEndpointConfig {
@@ -93,16 +87,13 @@ struct KafkaEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kKafka;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct NATSEndpointConfig {
@@ -124,11 +115,9 @@ struct NATSEndpointConfig {
   std::string functionInitializerGroup;
   std::string functionModule;
   bool publicFunction{};
-  PropertiesMap properties;
+  PropertiesReader properties;
   servicelib::api::DataConnectorType GetType() const noexcept { return type; }
-  const userver::formats::yaml::Value* GetProperty(const std::string& name) const {
-    return detail::FindProperty(properties, name);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct CronEndpointConfig {
@@ -149,16 +138,13 @@ struct CronEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kCron;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct TemporalEndpointConfig {
@@ -189,16 +175,13 @@ struct TemporalEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kTemporal;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 struct CustomEndpointConfig {
@@ -213,16 +196,13 @@ struct CustomEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
 
   servicelib::api::DataConnectorType GetType() const noexcept {
     return servicelib::api::DataConnectorType::kCustom;
   }
 
-  const userver::formats::yaml::Value* GetProperty(
-      const std::string& propName) const {
-    return detail::FindProperty(properties, propName);
-  }
+  const PropertiesReader& Properties() const { return properties; }
 };
 
 // Аналог Go interface EndpointConfig.

@@ -8,7 +8,7 @@ using userver::formats::yaml::FromString;
 
 TEST(QueryConfig, PartialOverlayDefersValidationUntilEnvironmentIsApplied) {
   auto connector = FromString("connectionString: ''\napplicationSetting: value\n").As<PostgreSQLUserverDataConnectorConfig>();
-  EXPECT_NE(connector.GetProperty("applicationSetting"), nullptr);
+  EXPECT_TRUE(connector.Properties().Has("applicationSetting"));
   EXPECT_THROW(connector.Validate(), std::invalid_argument);
   connector.connectionString = "postgresql://localhost/catalog";
   EXPECT_NO_THROW(connector.Validate());
@@ -31,9 +31,9 @@ applicationSetting: custom
 )").As<PostgreSQLUserverDataConnectorConfig>();
   EXPECT_EQ(connector.connectionsCount, 4);
   EXPECT_EQ(connector.operationTimeoutMs, 2000);
-  ASSERT_NE(connector.GetProperty("applicationSetting"), nullptr);
-  EXPECT_EQ(connector.GetProperty("applicationSetting")->As<std::string>(), "custom");
-  EXPECT_EQ(connector.GetProperty("connectionString"), nullptr);
+  ASSERT_TRUE(connector.Properties().Has("applicationSetting"));
+  EXPECT_EQ(connector.Properties().String("applicationSetting").value(), "custom");
+  EXPECT_FALSE(connector.Properties().Has("connectionString"));
   const DataConnectorConfigRef ref(connector);
   EXPECT_EQ(ref.GetType(), servicelib::api::DataConnectorType::kPostgreSQLUserver);
 }
@@ -83,9 +83,9 @@ applicationSetting: custom
   EXPECT_EQ(connector.Server(), "objects.example.test:9443");
   EXPECT_TRUE(connector.UseTLS());
   EXPECT_EQ(connector.operationTimeoutMs, 2500);
-  ASSERT_NE(connector.GetProperty("applicationSetting"), nullptr);
-  EXPECT_EQ(connector.GetProperty("address"), nullptr);
-  EXPECT_EQ(connector.GetProperty("region"), nullptr);
+  ASSERT_TRUE(connector.Properties().Has("applicationSetting"));
+  EXPECT_FALSE(connector.Properties().Has("address"));
+  EXPECT_FALSE(connector.Properties().Has("region"));
   const DataConnectorConfigRef ref(connector);
   EXPECT_EQ(ref.GetType(), servicelib::api::DataConnectorType::kS3Userver);
   EXPECT_EQ(ref.As<S3UserverDataConnectorConfig>(), &connector);
@@ -133,3 +133,29 @@ TEST(QueryConfig, S3RequiresBucketForEveryOperationBeforeEndpointConstruction) {
 }
 
 }  // namespace
+
+TEST(TypedProperties, NestedValuesAndNanoseconds) {
+  using namespace servicelib::config;
+  const auto properties=detail::ParsePropertyValue(FromString("large: 18446744073709551615\ncustom:\n  delay: 250us\n  sequence: [true, null, 3, hello]\nmillis: 0.125\n")).Object();
+  EXPECT_EQ(properties.UInt64("large").value(),std::numeric_limits<std::uint64_t>::max());
+  EXPECT_FALSE(properties.Int("missing").has_value());
+  const auto nested=properties.Object("custom").value();
+  EXPECT_EQ(nested.Duration("delay").value().count(),250000);
+  EXPECT_EQ(properties.Duration("millis").value().count(),125000);
+  const auto sequence=nested.Array("sequence").value();
+  EXPECT_TRUE(sequence[0].Bool());
+  EXPECT_TRUE(sequence[1].IsNull());
+  EXPECT_THROW(sequence[3].Int(),PropertyError);
+}
+TEST(TypedProperties, InvalidValuesAreNotMissing) {
+  using namespace servicelib::config;
+  const auto p=detail::ParsePropertyValue(FromString("nullValue: null\nfraction: 1.5\nnegative: -1\nquoted: '12'\noverflow: 256\ntooFine: 0.1ns\n")).Object();
+  EXPECT_TRUE(p.Has("nullValue"));
+  EXPECT_TRUE(p.IsNull("nullValue"));
+  EXPECT_THROW(p.Int("nullValue"),PropertyError);
+  EXPECT_THROW(p.Int("fraction"),PropertyError);
+  EXPECT_THROW(p.Uint("negative"),PropertyError);
+  EXPECT_THROW(p.Int("quoted"),PropertyError);
+  EXPECT_THROW(p.UInt8("overflow"),PropertyError);
+  EXPECT_THROW(p.Duration("tooFine"),PropertyError);
+}

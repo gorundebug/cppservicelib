@@ -16,11 +16,9 @@ struct PostgreSQLUserverDataConnectorConfig {
   std::string connectionString;
   int connectionsCount{10};
   int operationTimeoutMs{30000};
-  PropertiesMap properties;
+  PropertiesReader properties;
   api::DataConnectorType GetType() const noexcept { return api::DataConnectorType::kPostgreSQLUserver; }
-  const userver::formats::yaml::Value* GetProperty(const std::string& name) const {
-    return detail::FindProperty(properties, name);
-  }
+  const PropertiesReader& Properties() const { return properties; }
   void Validate() const {
     if (implementation != api::DataConnectorImplementation::kUserverPostgreSQL)
       throw std::invalid_argument("PostgreSQLUserver requires userver/postgresql");
@@ -41,11 +39,9 @@ struct S3UserverDataConnectorConfig {
   std::string region;
   bool forcePathStyle{};
   int operationTimeoutMs{30000};
-  PropertiesMap properties;
+  PropertiesReader properties;
   api::DataConnectorType GetType() const noexcept { return api::DataConnectorType::kS3Userver; }
-  const userver::formats::yaml::Value* GetProperty(const std::string& name) const {
-    return detail::FindProperty(properties, name);
-  }
+  const PropertiesReader& Properties() const { return properties; }
   bool UseTLS() const { return address.starts_with("https://"); }
   std::string Server() const {
     const auto prefix = UseTLS() ? 8u : 7u;
@@ -94,11 +90,9 @@ struct QueryEndpointConfig {
   std::string functionDescription;
   std::string functionInitializerGroup;
   std::string functionModule;
-  PropertiesMap properties;
+  PropertiesReader properties;
   api::DataConnectorType GetType() const noexcept { return type; }
-  const userver::formats::yaml::Value* GetProperty(const std::string& name) const {
-    return detail::FindProperty(properties, name);
-  }
+  const PropertiesReader& Properties() const { return properties; }
   void Validate() const {
     if (type == api::DataConnectorType::kPostgreSQLUserver) {
       if (queryOperation != "Rows" && queryOperation != "Execute")

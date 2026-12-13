@@ -30,11 +30,9 @@ struct TypeConfig {
     bool publicType{};
     bool transferByValue{};
     bool useAlias{};
-    PropertiesMap properties;
+    PropertiesReader properties;
 
-    const userver::formats::yaml::Value* GetProperty(const std::string& propName) const {
-      return detail::FindProperty(properties, propName);
-    }
+    const PropertiesReader& Properties() const { return properties; }
 };
 
 inline TypeConfig Parse(const userver::formats::yaml::Value& value,

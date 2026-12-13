@@ -50,7 +50,7 @@ parses `address`, `region`, `operationTimeoutMs` (default 30000), and
 host with optional port and trailing slash; URL credentials, paths, queries,
 fragments and IPv6 literals are rejected. The native virtual-host transport
 cannot prepend a bucket to an IPv6 literal. Custom application properties remain
-available through GetProperty. The connector type selects userver; the common
+available through the typed Properties() reader. The connector type selects userver; the common
 implementation field remains Undefined, as for native NATS configuration.
 
 `makeConnector(context, http, config, accessKey, secretKey)` validates this
