@@ -207,7 +207,7 @@ namespace detail {
 class ProducerAdapter final {
  public:
   using Consumer = std::function<void(MessageContext, Payload<ConsumerMessage>)>;
-  ProducerAdapter(ConsumerClient& client, IServiceEnvironment& environment,
+  ProducerAdapter(ConsumerClient& client, IRuntimeEnvironment& environment,
                   std::string connector, std::string endpoint)
       : client_(client), tracingEnabled_(environment.getTracing() != nullptr),
         observations_(std::make_shared<servicelib::detail::SourceMetrics>(
@@ -292,7 +292,7 @@ class Endpoint final {
 
   template <typename InputStreamType>
   static std::shared_ptr<Endpoint> make(
-      IServiceEnvironment& environment,
+      IRuntimeEnvironment& environment,
       InputStreamType& input, ConsumerClient& consumer,
       Handler handler) {
     auto endpoint = std::shared_ptr<Endpoint>(new Endpoint(
@@ -318,13 +318,13 @@ class Endpoint final {
   }
 
  private:
-  Endpoint(IServiceEnvironment& environment, int endpointId,
+  Endpoint(IRuntimeEnvironment& environment, int endpointId,
            ConsumerClient& consumer, Handler handler, Output output,
            bool hasResult, ErrorOutput errorOutput = {})
       : Endpoint(environment, endpointId, 0, consumer, std::move(handler),
                  std::move(output), hasResult, std::move(errorOutput)) {}
 
-  Endpoint(IServiceEnvironment& environment, int endpointId,
+  Endpoint(IRuntimeEnvironment& environment, int endpointId,
            int streamConfigId, ConsumerClient& consumer, Handler handler,
            Output output, bool hasResult, ErrorOutput errorOutput = {})
       : producer_(consumer, environment, connectorConfig(environment, endpointId).name,
@@ -361,7 +361,7 @@ class Endpoint final {
 
  private:
   static config::KafkaEndpointConfig endpointConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto value =
         runtime ? runtime->GetEndpointConfigByID(endpointId) : std::nullopt;
@@ -375,7 +375,7 @@ class Endpoint final {
   }
 
   static config::KafkaDataConnectorConfig connectorConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto endpoint = endpointConfig(environment, endpointId);
     const auto value = runtime->GetDataConnectorByID(endpoint.idDataConnector);
@@ -387,7 +387,7 @@ class Endpoint final {
   }
 
   detail::ProducerAdapter producer_;
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int endpointId_{};
   bool started_{};
   Implementation implementation_;

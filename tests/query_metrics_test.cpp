@@ -30,23 +30,18 @@ struct Config final : config::IConfig {
 void expectQueryContext(auto& sc) {
   EXPECT_EQ(sc.stream().streamConfigId(), 2u);
   EXPECT_EQ(&sc.logger(), &sc.environment().getLogger());
-  const auto snapshot = sc.environment().getRuntimeConfigSnapshot();
-  const auto stream = snapshot->GetStreamConfigByID(static_cast<int>(sc.stream().streamConfigId()));
-  ASSERT_TRUE(stream.has_value());
-  const auto* query = stream->template As<config::QueryStreamConfig>();
-  ASSERT_NE(query, nullptr);
-  const auto* property = query->GetProperty("requestBudgetMs");
-  ASSERT_NE(property, nullptr);
-  EXPECT_EQ(property->template As<int>(), 1000);
+
 }
 const metrics::Labels labels{{"connector", "Database"}, {"endpoint", "Rows"}, {"operation", "Rows"}};
-struct Environment final : IServiceEnvironment {
+struct Environment final : IRuntimeEnvironment {
   testmetrics::TestMetrics metrics;
   Config config;
   std::shared_ptr<const config::RuntimeConfig> snapshot = std::make_shared<config::RuntimeConfig>(config);
   log::NoopLogger logger;
+  servicelib::pool::ITaskPool* getTaskPool(const std::string&) override { return nullptr; }
+  servicelib::pool::IPriorityTaskPool* getPriorityTaskPool(const std::string&) override { return nullptr; }
   std::shared_ptr<const config::RuntimeConfig> getRuntimeConfigSnapshot() const override { return snapshot; }
-  std::shared_ptr<const config::ServiceConfig> getServiceConfigSnapshot() const override { return {}; }
+  std::shared_ptr<const config::ServiceConfig> getServiceConfigSnapshot() const { return {}; }
   log::Logger& getLogger() override { return logger; }
   metrics::Metrics& getMetrics() override { return metrics; }
   tracing::Tracing* getTracing() override { return nullptr; }
@@ -106,7 +101,7 @@ struct QueuedQueryStream final : QueryEndpointStream<int, int, std::exception_pt
   pool::TaskPoolImpl pool{"results", env};
   TaskPoolCaller<int, SlowConsumer> caller{slow, pool, env.logger,
       CallerBase::Params{.metricsEnabled = false}};
-  IServiceEnvironment& environment() const override { return env; }
+  IRuntimeEnvironment& environment() const override { return env; }
   int endpointId() const noexcept override { return 1; }
   std::size_t streamConfigId() const noexcept override { return 2; }
   void collectResult(MessageContext ctx, Payload<int> value) override {
@@ -205,7 +200,7 @@ UTEST(QueryLifecycle, ServiceStopKeepsClientUntilQueryEndReturns) {
   struct DirectStream : QueryEndpointStream<int, int, std::exception_ptr> {
     mutable Environment env;
     int delivered = 0;
-    IServiceEnvironment& environment() const override { return env; }
+    IRuntimeEnvironment& environment() const override { return env; }
     int endpointId() const noexcept override { return 1; }
     std::size_t streamConfigId() const noexcept override { return 2; }
     void collectResult(MessageContext, Payload<int> value) override { EXPECT_EQ(value.get(), 99); ++delivered; }

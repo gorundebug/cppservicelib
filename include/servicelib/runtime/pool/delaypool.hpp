@@ -87,7 +87,7 @@ class DelayPoolImpl final : public IDelayPool {
   };
 
   struct SharedState {
-    explicit SharedState(IServiceEnvironment& environment) : env(environment) {
+    explicit SharedState(IRuntimeEnvironment& environment) : env(environment) {
       const auto serviceSnapshot = env.getServiceConfigSnapshot();
       const auto* service = serviceSnapshot.get();
       metricsEnabled = env.getMetrics().enabled();
@@ -113,7 +113,7 @@ class DelayPoolImpl final : public IDelayPool {
                          {{"event", "task_rejected"}});
     }
 
-    IServiceEnvironment& env;
+    IRuntimeEnvironment& env;
     engine::Mutex mu;
     engine::ConditionVariable cv;
     PoolState poolState = PoolState::kCreated;
@@ -142,7 +142,7 @@ class DelayPoolImpl final : public IDelayPool {
   };
 
  public:
-  explicit DelayPoolImpl(IServiceEnvironment& env)
+  explicit DelayPoolImpl(IRuntimeEnvironment& env)
       : state_(std::make_shared<SharedState>(env)) {}
 
   ~DelayPoolImpl() override {
@@ -598,7 +598,7 @@ class DelayPoolImpl final : public IDelayPool {
   std::shared_ptr<SharedState> state_;
 };
 
-inline std::unique_ptr<IDelayPool> makeDelayPool(IServiceEnvironment& env) {
+inline std::unique_ptr<IDelayPool> makeDelayPool(IRuntimeEnvironment& env) {
   return std::make_unique<DelayPoolImpl>(env);
 }
 

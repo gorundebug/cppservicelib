@@ -54,11 +54,9 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
       : env_(env),
         config_(std::move(config)),
         metricsEnabled_(env.getMetrics().enabled()) {
-    const auto serviceSnapshot = env_.getServiceConfigSnapshot();
-    const auto* service = serviceSnapshot.get();
     auto scope = env_.getMetrics().scope(
         "hashmap_join_storage",
-        metrics::Labels{{"service", service ? service->name : std::string()},
+        metrics::Labels{{"service", env_.getServiceName()},
                         {"name", config_.name}});
     gaugeCount_ =
         scope->gauge("count", "Elements count stored in a join storage");

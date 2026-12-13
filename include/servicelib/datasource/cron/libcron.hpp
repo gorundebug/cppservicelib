@@ -198,7 +198,7 @@ class Endpoint final {
 
   template <typename T, typename R, typename E, typename ExecutionContext,
             typename Function>
-  static std::shared_ptr<Endpoint> make(IServiceEnvironment& environment,
+  static std::shared_ptr<Endpoint> make(IRuntimeEnvironment& environment,
                                         InputStream<T, R, E, ExecutionContext>& input,
                                         Function& function) {
     using InputStreamType = InputStream<T, R, E, ExecutionContext>;
@@ -259,7 +259,7 @@ class Endpoint final {
   friend class LibcronDataSource;
   struct Impl;
 
-  Endpoint(IServiceEnvironment& environment, int endpointId, bool hasResult,
+  Endpoint(IRuntimeEnvironment& environment, int endpointId, bool hasResult,
            std::shared_ptr<detail::ResultWaiter> waiter, Output output);
   void completeResult(std::string_view streamId) noexcept;
 
@@ -269,7 +269,7 @@ class Endpoint final {
 class LibcronDataSource final {
  public:
   static std::shared_ptr<LibcronDataSource> make(
-      IServiceEnvironment& environment, int connectorId);
+      IRuntimeEnvironment& environment, int connectorId);
 
   LibcronDataSource(const LibcronDataSource&) = delete;
   LibcronDataSource& operator=(const LibcronDataSource&) = delete;
@@ -285,7 +285,7 @@ class LibcronDataSource final {
  private:
   struct Impl;
 
-  LibcronDataSource(IServiceEnvironment& environment, int connectorId);
+  LibcronDataSource(IRuntimeEnvironment& environment, int connectorId);
 
   std::unique_ptr<Impl> impl_;
 };

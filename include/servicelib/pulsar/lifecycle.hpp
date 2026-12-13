@@ -68,7 +68,7 @@ class Gate : public std::enable_shared_from_this<Gate> {
   bool closed_{};
 };
 inline config::PulsarEndpointConfig EndpointConfig(
-    const IServiceEnvironment& env, int id) {
+    const IRuntimeEnvironment& env, int id) {
   auto runtime = env.getRuntimeConfigSnapshot();
   auto value = runtime ? runtime->GetEndpointConfigByID(id) : std::nullopt;
   auto* c = value ? value->As<config::PulsarEndpointConfig>() : nullptr;
@@ -76,7 +76,7 @@ inline config::PulsarEndpointConfig EndpointConfig(
   return *c;
 }
 inline config::PulsarDataConnectorConfig ConnectorConfig(
-    const IServiceEnvironment& env, int id) {
+    const IRuntimeEnvironment& env, int id) {
   auto ep = EndpointConfig(env, id);
   auto runtime = env.getRuntimeConfigSnapshot();
   auto value = runtime->GetDataConnectorByID(ep.idDataConnector);

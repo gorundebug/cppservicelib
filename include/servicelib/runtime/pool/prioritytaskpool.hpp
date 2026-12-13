@@ -64,7 +64,7 @@ inline constexpr std::size_t kDefaultPriorityQueueCapacity = 256;
 
 class PriorityTaskPoolImpl final : public IPriorityTaskPool {
  public:
-  PriorityTaskPoolImpl(std::string name, IServiceEnvironment& env)
+  PriorityTaskPoolImpl(std::string name, IRuntimeEnvironment& env)
       : name_(std::move(name)), env_(env) {
     const auto cfgSnapshot = env_.getRuntimeConfigSnapshot();
     const auto* cfg = cfgSnapshot.get();
@@ -922,7 +922,7 @@ class PriorityTaskPoolImpl final : public IPriorityTaskPool {
   }
 
   std::string name_;
-  IServiceEnvironment& env_;
+  IRuntimeEnvironment& env_;
   engine::TaskProcessor* taskProcessor_ = nullptr;
 
   engine::Mutex mu_;
@@ -973,7 +973,7 @@ class PriorityTaskPoolImpl final : public IPriorityTaskPool {
 };
 
 inline std::unique_ptr<IPriorityTaskPool> makePriorityTaskPool(
-    std::string name, IServiceEnvironment& env) {
+    std::string name, IRuntimeEnvironment& env) {
   return std::make_unique<PriorityTaskPoolImpl>(std::move(name), env);
 }
 

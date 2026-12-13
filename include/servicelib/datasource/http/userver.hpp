@@ -153,13 +153,13 @@ class UserverEndpoint final : public IUserverEndpoint {
   using Output = typename StreamContext::Output;
   using ErrorOutput = typename StreamContext::ErrorOutput;
 
-  UserverEndpoint(IServiceEnvironment& environment, int endpointId,
+  UserverEndpoint(IRuntimeEnvironment& environment, int endpointId,
                   Handler handler, Output output, bool hasResult,
                   ErrorOutput errorOutput = {})
       : UserverEndpoint(environment, endpointId, 0, std::move(handler),
                         std::move(output), hasResult, std::move(errorOutput)) {}
 
-  UserverEndpoint(IServiceEnvironment& environment, int endpointId,
+  UserverEndpoint(IRuntimeEnvironment& environment, int endpointId,
                   int streamConfigId, Handler handler, Output output,
                   bool hasResult, ErrorOutput errorOutput = {})
       : environment_(environment),
@@ -503,7 +503,7 @@ class UserverEndpoint final : public IUserverEndpoint {
   }
 
   static config::HttpEndpointConfig endpointConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtimeConfig = environment.getRuntimeConfigSnapshot();
     if (!runtimeConfig) {
       throw std::invalid_argument("runtime config is null");
@@ -519,7 +519,7 @@ class UserverEndpoint final : public IUserverEndpoint {
   }
 
   static config::HttpDataConnectorConfig connectorConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtimeConfig = environment.getRuntimeConfigSnapshot();
     if (!runtimeConfig) {
       throw std::invalid_argument("runtime config is null");
@@ -539,7 +539,7 @@ class UserverEndpoint final : public IUserverEndpoint {
   }
 
   static StreamTraceIdentity resolveStreamIdentity(
-      const IServiceEnvironment& environment, int streamConfigId) {
+      const IRuntimeEnvironment& environment, int streamConfigId) {
     const auto runtimeConfig = environment.getRuntimeConfigSnapshot();
     const auto stream = runtimeConfig && streamConfigId != 0
                             ? runtimeConfig->GetStreamConfigByID(streamConfigId)
@@ -559,7 +559,7 @@ class UserverEndpoint final : public IUserverEndpoint {
     }
   }
 
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int endpointId_;
   bool tracingEngineAvailable_;
   StreamTraceIdentity streamIdentity_;
@@ -586,7 +586,7 @@ class UserverEndpointConsumer final {
   using Endpoint = UserverEndpoint<T, R, Handler, E>;
 
   static std::shared_ptr<UserverEndpointConsumer> make(
-      IServiceEnvironment& environment, Input& input,
+      IRuntimeEnvironment& environment, Input& input,
       Handler handler) {
     auto consumer =
         std::shared_ptr<UserverEndpointConsumer>(new UserverEndpointConsumer(
@@ -608,7 +608,7 @@ class UserverEndpointConsumer final {
   }
 
  private:
-  UserverEndpointConsumer(IServiceEnvironment& environment,
+  UserverEndpointConsumer(IRuntimeEnvironment& environment,
                           Input& input, Handler handler)
       : input_(input),
         endpoint_(std::make_shared<Endpoint>(
@@ -644,13 +644,13 @@ class UserverDataSource final {
  public:
   template <typename Input>
   [[nodiscard]] static std::shared_ptr<UserverDataSource> make(
-      IServiceEnvironment& environment, const Input& input) {
+      IRuntimeEnvironment& environment, const Input& input) {
     return std::shared_ptr<UserverDataSource>(new UserverDataSource(
         environment, connectorIdForEndpoint(environment, input.getEndpointId())));
   }
 
  private:
-  UserverDataSource(IServiceEnvironment& environment, int connectorId)
+  UserverDataSource(IRuntimeEnvironment& environment, int connectorId)
       : environment_(environment), connectorId_(connectorId) {
     const auto& connectorConfig = config();
     if (connectorConfig.useDedicatedListener) {
@@ -661,7 +661,7 @@ class UserverDataSource final {
   }
 
   [[nodiscard]] static int connectorIdForEndpoint(
-      IServiceEnvironment& environment, int endpointId) {
+      IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto endpoint =
         runtime ? runtime->GetEndpointConfigByID(endpointId) : std::nullopt;
@@ -735,7 +735,7 @@ class UserverDataSource final {
   }
 
  private:
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int connectorId_;
   std::unordered_map<int, std::shared_ptr<IUserverEndpoint>> endpoints_;
 };

@@ -107,7 +107,7 @@ class Endpoint final : public IEndpoint {
   }
 
  private:
-  static StreamTraceIdentity resolveStreamIdentity(const IServiceEnvironment& environment,
+  static StreamTraceIdentity resolveStreamIdentity(const IRuntimeEnvironment& environment,
                                        int streamConfigId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     if (!runtime || streamConfigId == 0) return {};
@@ -156,7 +156,7 @@ class Endpoint final : public IEndpoint {
     return *config;
   }
 
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int endpointId_;
   bool tracingEngineAvailable_;
   StreamTraceIdentity streamIdentity_;

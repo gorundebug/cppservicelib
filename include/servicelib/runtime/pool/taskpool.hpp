@@ -90,7 +90,7 @@ namespace servicelib::pool {
 
 class TaskPoolImpl final : public ITaskPool {
  public:
-  TaskPoolImpl(std::string name, IServiceEnvironment& env)
+  TaskPoolImpl(std::string name, IRuntimeEnvironment& env)
       : name_(std::move(name)), env_(env) {
     const auto cfgSnapshot = env_.getRuntimeConfigSnapshot();
     const auto* cfg = cfgSnapshot.get();
@@ -996,7 +996,7 @@ class TaskPoolImpl final : public ITaskPool {
   }
 
   std::string name_;
-  IServiceEnvironment& env_;
+  IRuntimeEnvironment& env_;
   engine::TaskProcessor* taskProcessor_ = nullptr;
 
   engine::Mutex mu_;
@@ -1049,7 +1049,7 @@ class TaskPoolImpl final : public ITaskPool {
 };
 
 inline std::unique_ptr<ITaskPool> makeTaskPool(std::string name,
-                                               IServiceEnvironment& env) {
+                                               IRuntimeEnvironment& env) {
   return std::make_unique<TaskPoolImpl>(std::move(name), env);
 }
 

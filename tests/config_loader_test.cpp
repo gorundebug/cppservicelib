@@ -1,3 +1,4 @@
+#include <servicelib/runtime/environment/environment.hpp>
 /*
  * config_loader_test.cpp
  * Tests for servicelib::config::ConfigLoader: base+override merge, $var
@@ -666,4 +667,11 @@ UTEST(ConfigLoader, ConfigListenersObserveAcceptedSnapshotsUntilStop) {
   RuntimeConfigRegistry::Publish(initial);
   EXPECT_TRUE(calls.empty());
   RuntimeConfigRegistry::Publish(nullptr);
+}
+
+namespace {
+template <class T>
+concept ExposesServiceConfig = requires(T& environment) { environment.getServiceConfigSnapshot(); };
+static_assert(!ExposesServiceConfig<servicelib::IServiceEnvironment>);
+static_assert(ExposesServiceConfig<servicelib::IRuntimeEnvironment>);
 }

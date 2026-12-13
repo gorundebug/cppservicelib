@@ -38,7 +38,7 @@ using Scheduler = libcron::Cron<libcron::UTCClock, libcron::Locker>;
 using Clock = std::chrono::system_clock;
 
 config::CronEndpointConfig EndpointConfig(
-    const IServiceEnvironment& environment, int endpointId) {
+    const IRuntimeEnvironment& environment, int endpointId) {
   const auto runtime = environment.getRuntimeConfigSnapshot();
   const auto value = runtime ? runtime->GetEndpointConfigByID(endpointId)
                              : std::nullopt;
@@ -50,7 +50,7 @@ config::CronEndpointConfig EndpointConfig(
 }
 
 config::CronDataConnectorConfig ConnectorConfig(
-    const IServiceEnvironment& environment, int connectorId) {
+    const IRuntimeEnvironment& environment, int connectorId) {
   const auto runtime = environment.getRuntimeConfigSnapshot();
   const auto value = runtime ? runtime->GetDataConnectorByID(connectorId)
                              : std::nullopt;
@@ -95,7 +95,7 @@ std::string ToLibcronExpression(const std::string& expression) {
 }
 
 struct Endpoint::Impl final {
-  Impl(IServiceEnvironment& environmentValue, int endpointIdValue,
+  Impl(IRuntimeEnvironment& environmentValue, int endpointIdValue,
        bool hasResultValue, std::shared_ptr<detail::ResultWaiter> waiterValue,
        Output outputValue)
       : environment(environmentValue),
@@ -254,7 +254,7 @@ struct Endpoint::Impl final {
     return true;
   }
 
-  IServiceEnvironment& environment;
+  IRuntimeEnvironment& environment;
   int endpointId;
   std::string endpointName;
   bool hasResult;
@@ -277,7 +277,7 @@ struct Endpoint::Impl final {
   std::optional<userver::concurrent::BackgroundTaskStorage> tasks;
 };
 
-Endpoint::Endpoint(IServiceEnvironment& environment, int endpointId,
+Endpoint::Endpoint(IRuntimeEnvironment& environment, int endpointId,
                    bool hasResult,
                    std::shared_ptr<detail::ResultWaiter> waiter, Output output)
     : impl_(std::make_unique<Impl>(environment, endpointId, hasResult,
@@ -305,12 +305,12 @@ void Endpoint::completeResult(std::string_view streamId) noexcept {
 }
 
 struct LibcronDataSource::Impl final {
-  Impl(IServiceEnvironment& environmentValue, int connectorIdValue)
+  Impl(IRuntimeEnvironment& environmentValue, int connectorIdValue)
       : environment(environmentValue),
         connectorId(connectorIdValue),
         connectorName(ConnectorConfig(environment, connectorId).name) {}
 
-  IServiceEnvironment& environment;
+  IRuntimeEnvironment& environment;
   int connectorId;
   std::string connectorName;
   std::vector<std::shared_ptr<Endpoint>> endpoints;
@@ -320,12 +320,12 @@ struct LibcronDataSource::Impl final {
 };
 
 std::shared_ptr<LibcronDataSource> LibcronDataSource::make(
-    IServiceEnvironment& environment, int connectorId) {
+    IRuntimeEnvironment& environment, int connectorId) {
   return std::shared_ptr<LibcronDataSource>(
       new LibcronDataSource(environment, connectorId));
 }
 
-LibcronDataSource::LibcronDataSource(IServiceEnvironment& environment,
+LibcronDataSource::LibcronDataSource(IRuntimeEnvironment& environment,
                                      int connectorId)
     : impl_(std::make_unique<Impl>(environment, connectorId)) {}
 

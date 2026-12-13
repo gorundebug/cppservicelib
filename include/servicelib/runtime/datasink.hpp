@@ -19,6 +19,7 @@
 #include <userver/engine/task/task_with_result.hpp>
 
 #include <servicelib/runtime/common.hpp>
+#include <servicelib/runtime/base.hpp>
 #include <servicelib/runtime/environment/log/log.hpp>
 #include <servicelib/runtime/environment/metrics/metrics.hpp>
 #include <servicelib/runtime/payload.hpp>
@@ -83,7 +84,7 @@ class SinkEndpointStream {
 
   virtual ~SinkEndpointStream() = default;
 
-  [[nodiscard]] virtual IServiceEnvironment& environment() const = 0;
+  [[nodiscard]] virtual IRuntimeEnvironment& environment() const = 0;
   [[nodiscard]] virtual int endpointId() const noexcept = 0;
   [[nodiscard]] virtual std::size_t streamConfigId() const noexcept = 0;
   virtual void collectResult(MessageContext, Payload<R>) = 0;

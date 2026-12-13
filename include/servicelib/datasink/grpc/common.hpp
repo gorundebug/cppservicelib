@@ -171,13 +171,13 @@ class UserverDataSink final {
   }
 
  private:
-  UserverDataSink(IServiceEnvironment& environment, int connectorId)
+  UserverDataSink(IRuntimeEnvironment& environment, int connectorId)
       : environment_(environment), connectorId_(connectorId) {
     static_cast<void>(config());
   }
 
   [[nodiscard]] static int connectorIdForEndpoint(
-      IServiceEnvironment& environment, int endpointId) {
+      IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto endpoint =
         runtime ? runtime->GetEndpointConfigByID(endpointId) : std::nullopt;
@@ -187,7 +187,7 @@ class UserverDataSink final {
     return endpoint->GetIdDataConnector();
   }
 
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int connectorId_;
   std::vector<std::shared_ptr<IEndpoint>> endpoints_;
   std::unordered_map<int, std::shared_ptr<IEndpoint>> endpointsById_;
@@ -270,7 +270,7 @@ class Endpoint : public IEndpoint {
   }
 
  private:
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int endpointId_;
   bool tracingEngineAvailable_;
   StreamTraceIdentity streamIdentity_;
@@ -370,7 +370,7 @@ class Endpoint : public IEndpoint {
 
  private:
   [[nodiscard]] static StreamTraceIdentity resolveStreamIdentity(
-      const IServiceEnvironment& environment, std::size_t streamConfigId) {
+      const IRuntimeEnvironment& environment, std::size_t streamConfigId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     if (!runtime || streamConfigId == 0) return {};
     const auto stream = runtime->GetStreamConfigByID(
@@ -381,7 +381,7 @@ class Endpoint : public IEndpoint {
   }
 
   [[nodiscard]] static std::string resolveServiceName(
-      const IServiceEnvironment& environment) {
+      const IRuntimeEnvironment& environment) {
     const auto service = environment.getServiceConfigSnapshot();
     return service ? service->name : std::string{};
   }

@@ -26,8 +26,17 @@
 namespace servicelib {
 class IServiceEnvironment;
 
+// Business-facing identity; graph binding and result delivery stay internal.
+class QueryStreamIdentity {
+ public:
+  virtual ~QueryStreamIdentity() = default;
+  [[nodiscard]] virtual IServiceEnvironment& environment() const = 0;
+  [[nodiscard]] virtual int endpointId() const noexcept = 0;
+  [[nodiscard]] virtual std::size_t streamConfigId() const noexcept = 0;
+};
+
 template <typename T, typename R, typename E = std::exception_ptr>
-class QueryEndpointStream {
+class QueryEndpointStream : public QueryStreamIdentity {
  public:
   using ValueType = T;
   using ResultType = R;
@@ -37,7 +46,7 @@ class QueryEndpointStream {
 
   virtual ~QueryEndpointStream() = default;
 
-  [[nodiscard]] virtual IServiceEnvironment& environment() const = 0;
+  [[nodiscard]] virtual IRuntimeEnvironment& environment() const = 0;
   [[nodiscard]] virtual int endpointId() const noexcept = 0;
   [[nodiscard]] virtual std::size_t streamConfigId() const noexcept = 0;
   virtual void collectResult(MessageContext, Payload<R>) = 0;

@@ -8,7 +8,7 @@ namespace detail {
 class ProducerAdapter final {
  public:
   using Consumer = std::function<void(MessageContext, Payload<ConsumerMessage>)>;
-  ProducerAdapter(servicelib::nats::Client& client, IServiceEnvironment& environment)
+  ProducerAdapter(servicelib::nats::Client& client, IRuntimeEnvironment& environment)
       : client_(client), tracingEnabled_(environment.getTracing() != nullptr) {}
 
   void start(Context owner, Consumer consumer,
@@ -79,7 +79,7 @@ class Endpoint final {
 
   template <typename InputStreamType>
   static std::shared_ptr<Endpoint> make(
-      IServiceEnvironment& environment,
+      IRuntimeEnvironment& environment,
       InputStreamType& input, servicelib::nats::Client& consumer,
       Handler handler) {
     auto endpoint = std::shared_ptr<Endpoint>(new Endpoint(
@@ -105,13 +105,13 @@ class Endpoint final {
   }
 
  private:
-  Endpoint(IServiceEnvironment& environment, int endpointId,
+  Endpoint(IRuntimeEnvironment& environment, int endpointId,
            servicelib::nats::Client& consumer, Handler handler, Output output,
            bool hasResult, ErrorOutput errorOutput = {})
       : Endpoint(environment, endpointId, 0, consumer, std::move(handler),
                  std::move(output), hasResult, std::move(errorOutput)) {}
 
-  Endpoint(IServiceEnvironment& environment, int endpointId,
+  Endpoint(IRuntimeEnvironment& environment, int endpointId,
            int streamConfigId, servicelib::nats::Client& consumer, Handler handler,
            Output output, bool hasResult, ErrorOutput errorOutput = {})
       : producer_(consumer, environment),
@@ -146,7 +146,7 @@ class Endpoint final {
 
  private:
   static config::NATSEndpointConfig endpointConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto value =
         runtime ? runtime->GetEndpointConfigByID(endpointId) : std::nullopt;
@@ -160,7 +160,7 @@ class Endpoint final {
   }
 
   static config::NATSDataConnectorConfig connectorConfig(
-      const IServiceEnvironment& environment, int endpointId) {
+      const IRuntimeEnvironment& environment, int endpointId) {
     const auto runtime = environment.getRuntimeConfigSnapshot();
     const auto endpoint = endpointConfig(environment, endpointId);
     const auto value = runtime->GetDataConnectorByID(endpoint.idDataConnector);
@@ -172,7 +172,7 @@ class Endpoint final {
   }
 
   detail::ProducerAdapter producer_;
-  IServiceEnvironment& environment_;
+  IRuntimeEnvironment& environment_;
   int endpointId_{};
   bool started_{};
   Implementation implementation_;

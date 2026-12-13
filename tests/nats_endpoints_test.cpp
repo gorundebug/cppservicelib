@@ -101,7 +101,7 @@ struct NativeEnvironment : IRuntimeEnvironment {
   pool::ITaskPool* getTaskPool(const std::string&) override {return nullptr;}
   pool::IPriorityTaskPool* getPriorityTaskPool(const std::string&) override {return nullptr;}
   std::shared_ptr<const config::RuntimeConfig> getRuntimeConfigSnapshot() const override {return std::make_shared<const config::RuntimeConfig>(config);}
-  std::shared_ptr<const config::ServiceConfig> getServiceConfigSnapshot() const override {return std::make_shared<const config::ServiceConfig>();}
+  std::shared_ptr<const config::ServiceConfig> getServiceConfigSnapshot() const {return std::make_shared<const config::ServiceConfig>();}
   tracing::Tracing* getTracing() override {return nullptr;}
   log::Logger& getLogger() override {return logger;}
   metrics::Metrics& getMetrics() override {return metrics;}
