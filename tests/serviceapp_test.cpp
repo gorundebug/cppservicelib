@@ -160,6 +160,89 @@ struct RecordingLogger final : servicelib::log::Logger {
   std::vector<Record> records;
 };
 
+class ServiceInfoConfig final : public servicelib::config::IConfig {
+ public:
+  explicit ServiceInfoConfig(std::string name = "Metrics Service") {
+    service_.id = 1;
+    service_.name = std::move(name);
+    service_.environment = servicelib::api::Environment::kDebug;
+  }
+
+  std::vector<const servicelib::config::ServiceConfig*> GetServices()
+      const override {
+    return {&service_};
+  }
+  std::vector<servicelib::config::StreamConfigRef> GetStreams()
+      const override {
+    return {};
+  }
+  std::vector<servicelib::config::DataConnectorConfigRef> GetDataConnectors()
+      const override {
+    return {};
+  }
+  std::vector<servicelib::config::EndpointConfigRef> GetEndpoints()
+      const override {
+    return {};
+  }
+  std::vector<const servicelib::config::PoolConfig*> GetPools()
+      const override {
+    return {};
+  }
+  std::vector<const servicelib::config::LinkConfig*> GetLinks()
+      const override {
+    return {};
+  }
+  std::vector<const servicelib::config::ModuleConfig*> GetModules()
+      const override {
+    return {};
+  }
+  std::vector<const servicelib::config::TypeConfig*> GetTypes()
+      const override {
+    return {};
+  }
+
+ private:
+  servicelib::config::ServiceConfig service_;
+};
+
+struct TelemetryDataTypes final {
+  template <typename>
+  struct DataType {};
+};
+
+class TelemetryService final
+    : public servicelib::ServiceApp<TelemetryService, TelemetryDataTypes> {
+ public:
+  explicit TelemetryService(servicelib::testmetrics::TestMetrics& metrics)
+      : metrics_(metrics) {}
+  servicelib::metrics::Metrics& getMetrics() override { return metrics_; }
+  void prepareMakers() { initializeServiceIdentity(); }
+
+ private:
+  servicelib::testmetrics::TestMetrics& metrics_;
+};
+
+UTEST(ServiceApp, ListenerIdentityExistsBeforeGraphStart) {
+  ServiceInfoConfig config;
+  auto snapshot = std::make_shared<const servicelib::config::RuntimeConfig>(config);
+  servicelib::config::RuntimeConfigRegistry::Publish(snapshot);
+  servicelib::testmetrics::TestMetrics metrics;
+  {
+    TelemetryService service(metrics);
+    service.prepareMakers();
+    auto& node = service.configListenerEnvironment("stream", 87, "Soft Deadline");
+    ASSERT_TRUE(node.getServiceName() == "Metrics Service");
+    node.registerConfigListener({
+        [](auto) -> std::optional<std::string> { return std::nullopt; },
+        [](auto) {}});
+    ASSERT_TRUE(metrics.gauge("service.config_listener_applied_generation",
+        {{"service", "Metrics Service"}, {"node_kind", "stream"},
+         {"node", "Soft Deadline"}, {"node_id", "87"}, {"listener", "0"}})
+        .value() == static_cast<std::int64_t>(snapshot->Generation()));
+  }
+  servicelib::config::RuntimeConfigRegistry::Publish({});
+}
+
 UTEST(ServiceLifecycle, StartsAndStopsInServiceAppOrder) {
   EventLog events;
   servicelib::ServiceLifecycle lifecycle;
