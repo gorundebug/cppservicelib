@@ -382,7 +382,7 @@ UTEST(Operators, TypedCallerPreservesAllModesAndSharedStatistics) {
                  servicelib::Payload<int>::make(2));
   erased.consume(servicelib::MessageContext{}.withStreamId("erased"),
                  servicelib::Payload<int>::make(3));
-  EXPECT_FALSE(typed.isAsync());
+
   EXPECT_EQ(&typed.statistics(), &erased.statistics());
   EXPECT_EQ(&copied.statistics(), &erased.statistics());
   EXPECT_EQ(typed.statistics().count(), 3);
@@ -392,11 +392,11 @@ UTEST(Operators, TypedCallerPreservesAllModesAndSharedStatistics) {
   EXPECT_EQ(typed.statistics().count(), 4);
 
   servicelib::DirectCaller<int, Consumer> metadataAsync{
-      sink, callerParams(), true};
+      sink, callerParams()};
   View asyncView{metadataAsync};
   asyncView.consume(servicelib::MessageContext{}.withStreamId("metadata"),
                     servicelib::Payload<int>::make(4));
-  EXPECT_TRUE(asyncView.isAsync());
+
   ASSERT_EQ(received.size(), 4);
 
   ImmediateTaskPool pool;
@@ -406,7 +406,7 @@ UTEST(Operators, TypedCallerPreservesAllModesAndSharedStatistics) {
   View taskView{task};
   taskView.consume(servicelib::MessageContext{}.withStreamId("task"),
                    servicelib::Payload<int>::make(5));
-  EXPECT_TRUE(taskView.isAsync());
+
   EXPECT_EQ(task.statistics().count(), 1);
   EXPECT_EQ(&taskView.statistics(), &task.statistics());
 
@@ -420,7 +420,7 @@ UTEST(Operators, TypedCallerPreservesAllModesAndSharedStatistics) {
   priorityView.consume(servicelib::MessageContext{}.withStreamId("zero").withPriority(0),
                        servicelib::Payload<int>::make(7));
   EXPECT_EQ(priorityPool.lastPriority, 0);
-  EXPECT_TRUE(priorityView.isAsync());
+
   EXPECT_EQ(priorityView.statistics().count(), 2);
 
   // OperatorApp executes parallel callbacks inline: this checks dispatch,
@@ -430,7 +430,7 @@ UTEST(Operators, TypedCallerPreservesAllModesAndSharedStatistics) {
   View parallelView{parallel};
   parallelView.consume(servicelib::MessageContext{}.withStreamId("parallel"),
                        servicelib::Payload<int>::make(8));
-  EXPECT_TRUE(parallelView.isAsync());
+
   EXPECT_EQ(parallelView.statistics().count(), 1);
   EXPECT_EQ(received, (std::vector<std::pair<int, std::string>>{
       {1, "typed"}, {2, "copied"}, {3, "erased"}, {4, "metadata"},
@@ -501,24 +501,24 @@ UTEST(Operators, CallerSemanticsDispatchPreserveContextPriorityAndStatistics) {
             if (complete) state.delivered.Send();
           }));
 
-  servicelib::DirectCaller<int> direct{sink, callerParams(), false};
+  servicelib::DirectCaller<int> direct{sink, callerParams()};
   direct.consume(servicelib::MessageContext{}.withStreamId("direct"),
                  servicelib::Payload<int>::make(1));
-  EXPECT_FALSE(direct.isAsync());
+
   EXPECT_EQ(direct.statistics().count(), 1);
 
-  servicelib::DirectCaller<int> metadataAsync{sink, callerParams(), true};
+  servicelib::DirectCaller<int> metadataAsync{sink, callerParams()};
   metadataAsync.consume(
       servicelib::MessageContext{}.withStreamId("function-async"),
       servicelib::Payload<int>::make(2));
-  EXPECT_TRUE(metadataAsync.isAsync());
+
 
   ImmediateTaskPool taskPool;
   servicelib::testlog::TestLog logger;
   servicelib::TaskPoolCaller<int> task{sink, taskPool, logger, callerParams()};
   task.consume(servicelib::MessageContext{}.withStreamId("task"),
                servicelib::Payload<int>::make(3));
-  EXPECT_TRUE(task.isAsync());
+
   EXPECT_FALSE(taskPool.lastCancelled);
   EXPECT_EQ(task.statistics().count(), 1);
   EXPECT_EQ(taskPool.nameReads, 0);
@@ -541,7 +541,7 @@ UTEST(Operators, CallerSemanticsDispatchPreserveContextPriorityAndStatistics) {
   servicelib::ParallelCaller<int> parallel{sink, app, callerParams()};
   parallel.consume(servicelib::MessageContext{}.withStreamId("parallel"),
                    servicelib::Payload<int>::make(6));
-  EXPECT_TRUE(parallel.isAsync());
+
   EXPECT_EQ(parallel.statistics().count(), 1);
   ASSERT_TRUE(
       state.delivered.WaitForEventFor(userver::utest::kMaxTestWaitTime));

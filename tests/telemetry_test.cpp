@@ -35,7 +35,6 @@ class TestCallerBase final : public servicelib::CallerBase {
                     .metricsEnabled = true,
                     .messagesCounter = std::make_unique<ThrowingCounter>()}) {}
 
-  bool isAsync() const noexcept override { return false; }
   void record() noexcept { recordMessage(); }
 };
 
@@ -310,7 +309,7 @@ namespace {
 class GroupedCaller final : public servicelib::CallerBase {
  public:
   using CallerBase::CallerBase;
-  bool isAsync() const noexcept override { return false; }
+
   void call(servicelib::MessageContext context, std::string_view type = {}, std::string_view pool = {}) {
     recordMessage();
     [[maybe_unused]] auto span = startCallSpan(context, type, pool);

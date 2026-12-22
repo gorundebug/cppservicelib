@@ -1,12 +1,15 @@
 #include <any>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <userver/engine/single_consumer_event.hpp>
+#include <userver/engine/task/single_threaded_task_processors_pool.hpp>
 #include <userver/engine/sleep.hpp>
 #include <userver/engine/task/task_with_result.hpp>
 #include <userver/utest/utest.hpp>
@@ -14,6 +17,7 @@
 
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/store/hashmap.hpp>
+#include <servicelib/runtime/serde/serdeimpl.hpp>
 #include <servicelib/runtime/store/rotatingmap.hpp>
 #include <servicelib/runtime/testlog/testlog.hpp>
 #include <servicelib/runtime/testmetrics/testmetrics.hpp>
@@ -108,7 +112,7 @@ servicelib::metrics::Labels JoinLabels() {
 }
 
 servicelib::store::JoinStorageConfig JoinConfig(
-    std::chrono::steady_clock::duration ttl = {}, bool renew_ttl = false) {
+    std::chrono::steady_clock::duration ttl = std::chrono::hours(1), bool renew_ttl = false) {
   return {.name = kJoinStoreName, .ttl = ttl, .renewTtl = renew_ttl};
 }
 
@@ -160,13 +164,20 @@ UTEST(RotatingMap, RotationPreservesBothGenerations) {
   EXPECT_EQ(map.size(), 0);
 }
 
+UTEST(HashMapJoinStorage, RejectsNonPositiveTtlAtInitialization) {
+  TestEnvironment environment;
+  using Storage = servicelib::store::HashMapJoinStorage<std::string>;
+  EXPECT_THROW(Storage(environment, JoinConfig(0ms)), std::invalid_argument);
+  EXPECT_THROW(Storage(environment, JoinConfig(-1ms)), std::invalid_argument);
+}
+
 UTEST(HashMapJoinStorage, LifecycleAggregationAndMetrics) {
   TestEnvironment environment;
   servicelib::store::HashMapJoinStorage<std::string> storage{environment,
                                                              JoinConfig()};
 
   EXPECT_THROW(storage.joinValue(servicelib::Context{}, "key", 0, 1,
-                                 [](auto&) { return false; }),
+                                 [](auto&, std::exception_ptr) { return false; }),
                servicelib::store::StoreNotStartedError);
   storage.start(servicelib::Context{});
   StopStorageOnExit stop_guard{storage};
@@ -174,7 +185,7 @@ UTEST(HashMapJoinStorage, LifecycleAggregationAndMetrics) {
                servicelib::store::StoreAlreadyStartedError);
 
   std::atomic<int> callbacks{0};
-  const auto callback = [&](servicelib::store::JoinValues& values) {
+  const auto callback = [&](servicelib::store::JoinValues& values, std::exception_ptr) {
     callbacks.fetch_add(1, std::memory_order_relaxed);
     if (values.size() < 2 || values[0].empty() || values[1].empty()) {
       return false;
@@ -211,7 +222,7 @@ UTEST(HashMapJoinStorage, ConcurrentSameKeySerializesCallbacks) {
   constexpr std::size_t kTasks = 64;
   std::atomic<std::size_t> callbacks{0};
   std::atomic<std::size_t> largest_batch{0};
-  const auto callback = [&](servicelib::store::JoinValues& values) {
+  const auto callback = [&](servicelib::store::JoinValues& values, std::exception_ptr) {
     callbacks.fetch_add(1, std::memory_order_relaxed);
     const std::size_t size = values[0].size();
     std::size_t observed = largest_batch.load(std::memory_order_relaxed);
@@ -250,7 +261,7 @@ UTEST(HashMapJoinStorage, TtlExpiryRemovesItemExactlyOnce) {
 
   std::atomic<int> callbacks{0};
   userver::engine::SingleConsumerEvent expired;
-  const auto callback = [&](servicelib::store::JoinValues&) {
+  const auto callback = [&](servicelib::store::JoinValues&, std::exception_ptr) {
     if (callbacks.fetch_add(1, std::memory_order_acq_rel) == 1) {
       expired.Send();
     }
@@ -282,7 +293,7 @@ UTEST(HashMapJoinStorage, ContextDeadlineOverridesConfiguredTtl) {
 
   std::atomic<int> callbacks{0};
   userver::engine::SingleConsumerEvent expired;
-  const auto callback = [&](servicelib::store::JoinValues&) {
+  const auto callback = [&](servicelib::store::JoinValues&, std::exception_ptr) {
     if (callbacks.fetch_add(1, std::memory_order_acq_rel) == 1) {
       expired.Send();
     }
@@ -308,7 +319,7 @@ UTEST(HashMapJoinStorage, ExpiredContextIsEvaluatedImmediatelyLikeGo) {
   std::atomic<int> callbacks{0};
   storage.joinValue(
       servicelib::Context{}.withDeadline(std::chrono::steady_clock::now() - 1s),
-      "key", 0, 1, [&](servicelib::store::JoinValues&) {
+      "key", 0, 1, [&](servicelib::store::JoinValues&, std::exception_ptr) {
         callbacks.fetch_add(1, std::memory_order_relaxed);
         return true;
       });
@@ -326,7 +337,7 @@ UTEST(HashMapJoinStorage, ExplicitCancellationExpiresItem) {
 
   std::atomic<int> callbacks{0};
   userver::engine::SingleConsumerEvent expired;
-  const auto callback = [&](servicelib::store::JoinValues&) {
+  const auto callback = [&](servicelib::store::JoinValues&, std::exception_ptr) {
     if (callbacks.fetch_add(1, std::memory_order_acq_rel) == 1) {
       expired.Send();
     }
@@ -356,7 +367,7 @@ UTEST(HashMapJoinStorage, RenewTtlInvalidatesOldTimer) {
 
   std::atomic<int> callbacks{0};
   userver::engine::SingleConsumerEvent expired;
-  const auto callback = [&](servicelib::store::JoinValues&) {
+  const auto callback = [&](servicelib::store::JoinValues&, std::exception_ptr) {
     if (callbacks.fetch_add(1, std::memory_order_acq_rel) == 2) {
       expired.Send();
     }
@@ -379,5 +390,68 @@ UTEST(HashMapJoinStorage, RenewTtlInvalidatesOldTimer) {
                 .count(),
             1);
 }
+
+
+#if defined(SERVICELIB_JOIN_ROCKSDB) || defined(SERVICELIB_JOIN_AEROSPIKE)
+void exerciseNativeJoin(servicelib::api::JoinStorageType kind) {
+  TestEnvironment environment;
+  auto config = JoinConfig(30s);
+  const auto root = std::filesystem::temp_directory_path() / servicelib::store::newJoinPayloadId();
+  servicelib::config::JoinStorageGroup group;
+  if (kind == servicelib::api::JoinStorageType::kRocksDB) {
+    group.rocksdb = servicelib::config::RocksDBJoinStorageConfig{root.string()};
+  } else {
+    group.aerospike = servicelib::config::AerospikeJoinStorageConfig{
+        std::getenv("JOIN_TEST_AEROSPIKE"), "test", "service_architect_join", "", "", 2000};
+  }
+  auto codec = std::make_shared<servicelib::serde::StringSerde>();
+  config.serializers = {codec, codec, codec};
+  auto blockingPool = userver::engine::SingleThreadedTaskProcessorsPool::MakeForTests(1);
+  config.blocking = &blockingPool.At(0);
+  using Storage = servicelib::store::KeyedJoinStorage<std::string>;
+  std::vector<std::vector<std::string>> observed;
+  const auto callback = [&](servicelib::store::JoinValues& values, std::exception_ptr error)  {
+    if (error) std::rethrow_exception(error);
+    observed.clear();
+    for (const auto& group : values) {
+      std::vector<std::string> decoded;
+      for (const auto& value : group) decoded.push_back(std::any_cast<std::string>(value));
+      observed.push_back(std::move(decoded));
+    }
+    return observed.size() == 3 && !observed[0].empty() && !observed[1].empty() && !observed[2].empty();
+  };
+  {
+    Storage storage{environment, config, group};
+    storage.start(servicelib::Context{});
+    StopStorageOnExit cleanup{storage};
+    storage.joinValue(servicelib::Context{}, "order", 0, std::string("first"), callback);
+    storage.joinValue(servicelib::Context{}, "order", 2, std::string("third"), callback);
+    EXPECT_EQ(observed, (std::vector<std::vector<std::string>>{{"first"}, {}, {"third"}}));
+    storage.joinValue(servicelib::Context{}, "order", 1, std::string("second"), callback);
+    EXPECT_EQ(observed, (std::vector<std::vector<std::string>>{{"first"}, {"second"}, {"third"}}));
+    storage.joinValue(servicelib::Context{}, "restart", 0, std::string("old"), callback);
+  }
+  {
+    Storage storage{environment, config, group};
+    storage.start(servicelib::Context{});
+    StopStorageOnExit cleanup{storage};
+    storage.joinValue(servicelib::Context{}, "restart", 1, std::string("new"), callback);
+    EXPECT_EQ(observed, (std::vector<std::vector<std::string>>{{}, {"new"}}));
+  }
+  std::filesystem::remove(root);
+}
+#endif
+
+#ifdef SERVICELIB_JOIN_ROCKSDB
+UTEST(NativeJoinStorage, RocksDB) {
+  exerciseNativeJoin(servicelib::api::JoinStorageType::kRocksDB);
+}
+#endif
+#ifdef SERVICELIB_JOIN_AEROSPIKE
+UTEST(NativeJoinStorage, Aerospike) {
+  if (!std::getenv("JOIN_TEST_AEROSPIKE")) GTEST_SKIP() << "Set JOIN_TEST_AEROSPIKE";
+  exerciseNativeJoin(servicelib::api::JoinStorageType::kAerospike);
+}
+#endif
 
 }  // namespace

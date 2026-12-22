@@ -360,13 +360,13 @@ TEST(Operators, DirectAsyncMetadataKeepsNestedCallsInline) {
               order.push_back(-value);
             },
             "inline-call-test"));
-    servicelib::DirectCaller<int> direct{sink, callerParams(), async};
+    servicelib::DirectCaller<int> direct{sink, callerParams()};
     caller = &direct;
     direct.consume(
         servicelib::MessageContext{}.withStreamId("inline-nested-call"),
         servicelib::Payload<int>::make(1));
     EXPECT_EQ(order, (std::vector<int>{1, 2, -2, -1}));
-    EXPECT_EQ(direct.isAsync(), async);
+
     EXPECT_EQ(direct.statistics().count(), 2);
   }
 }

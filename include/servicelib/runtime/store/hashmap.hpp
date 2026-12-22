@@ -40,22 +40,28 @@
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/pool/userver_aliases.hpp>
 #include <servicelib/runtime/store/joinstore.hpp>
+#include <servicelib/runtime/store/joinpayload.hpp>
+#include <userver/engine/async.hpp>
 #include <servicelib/runtime/store/rotatingmap.hpp>
 
 namespace servicelib::store {
 
 template <typename K, typename Hash = std::hash<K>,
           typename Equal = std::equal_to<K>>
-class HashMapJoinStorage final : public IJoinStorage<K> {
+class KeyedJoinStorage final : public IJoinStorage<K> {
  public:
   using Duration = JoinStorageConfig::Duration;
 
-  HashMapJoinStorage(IServiceEnvironment& env, JoinStorageConfig config)
+  KeyedJoinStorage(IServiceEnvironment& env, JoinStorageConfig config,
+                   const servicelib::config::JoinStorageGroup& group = {.hashMap = servicelib::config::HashMapJoinStorageConfig{}})
       : env_(env),
         config_(std::move(config)),
+        payload_(makeJoinPayload(group, env.getServiceName(), config_)),
         metricsEnabled_(env.getMetrics().enabled()) {
+    if (config_.ttl <= Duration::zero()) throw std::invalid_argument("Join requires positive TTL");
+    if (payload_ && !config_.blocking) throw std::invalid_argument("external Join requires a blocking task processor");
     auto scope = env_.getMetrics().scope(
-        "hashmap_join_storage",
+        joinStorageScope(group.GetType()),
         metrics::Labels{{"service", env_.getServiceName()},
                         {"name", config_.name}});
     gaugeCount_ =
@@ -63,9 +69,10 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     evictionsTotal_ = scope->counter(
         "evictions_total",
         "Total number of items evicted from join storage by TTL");
+    errorsTotal_ = scope->counter("errors_total", "Join storage operation failures");
   }
 
-  ~HashMapJoinStorage() override {
+  ~KeyedJoinStorage() override {
     // Lifecycle assertion only; concurrent destruction is an object-lifetime
     // violation and is not made safe by this check.
     if (state_ != State::kCreated && state_ != State::kStopped) {
@@ -88,6 +95,7 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     }
 
     try {
+      if (payload_) userver::engine::AsyncNoTracing(*config_.blocking, [payload = payload_] { payload->start(); }).Get();
       expiryTasks_.emplace(pool::engine::current_task::GetTaskProcessor());
       state_ = State::kRunning;
       if (config_.ttl > Duration::zero()) {
@@ -141,6 +149,10 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     if (expiryTasks_) {
       expiryTasks_->CancelAndWait();
     }
+    if (payload_) {
+      try { userver::engine::AsyncNoTracing(*config_.blocking, [payload = payload_] { payload->stop(); }).Get(); }
+      catch (...) { env_.getLogger().error("join storage stop failed", {log::Field::Err(joinExceptionText(std::current_exception()))}); }
+    }
 
     {
       std::lock_guard<pool::engine::Mutex> lock(mu_);
@@ -163,6 +175,13 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     if (contextDeadline.has_value()) {
       ttl = *contextDeadline - now;
     }
+    if (ttl <= Duration::zero()) {
+      JoinValues empty;
+      const auto error = std::make_exception_ptr(std::runtime_error("Join requires a live context deadline or positive TTL"));
+      reportError(error);
+      callback(empty, error);
+      return;
+    }
 
     while (true) {
       bool inPrevious = false;
@@ -171,7 +190,8 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
       std::unique_lock<pool::engine::Mutex> itemLock;
       if (!item) {
         auto candidate = std::make_shared<Item>();
-        candidate->values.resize(index + 1);
+        if (payload_) candidate->payloadId = newJoinPayloadId();
+        else candidate->values.resize(index + 1);
         candidate->onExpire = callback;
         if (ttl > Duration::zero()) {
           // Config TTL is relative to each creation attempt, as in Go's
@@ -234,7 +254,7 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
         auto expiryCallback = item->onExpire;
         item->cancelCallback.reset();
         itemLock.unlock();
-        bestEffort([&expiryCallback, &item] { expiryCallback(item->values); });
+        bestEffort([&] { deliverExpiry(item, expiryCallback); });
         removeIfSame(key, item, true);
         continue;
       }
@@ -275,13 +295,24 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
         }
       }
 
-      if (item->values.size() <= index) {
-        item->values.resize(index + 1);
-      }
-      item->values[index].push_back(std::move(value));
-      item->processed = callback(item->values);
+      JoinValues externalValues;
+      auto& values = payload_ ? externalValues : item->values;
+      std::exception_ptr error;
+      try {
+        if (payload_) values = readValues(item);
+        if (values.size() <= index) values.resize(index + 1);
+        values[index].push_back(std::move(value));
+        if (payload_) writeValues(item, values);
+      } catch (...) { error = std::current_exception(); }
+      if (error) item->processed = true;
+      else item->processed = callback(values, {});
 
       if (item->processed) {
+        if (payload_) {
+          try { deleteValues(item); }
+          catch (...) { if (!error) error = std::current_exception(); else reportError(std::current_exception()); }
+        }
+        if (error) { reportError(error); JoinValues empty; callback(empty, error); }
         ++item->generation;
         item->cancelCallback.reset();
         itemLock.unlock();
@@ -303,6 +334,8 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
   struct Item {
     pool::engine::Mutex mu;
     JoinValues values;
+    std::string payloadId;
+    bool payloadSaved{};
     std::optional<std::chrono::steady_clock::time_point> deadline;
     bool processed = false;
     std::uint64_t generation = 0;
@@ -314,7 +347,7 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
 
   class OperationGuard final {
    public:
-    explicit OperationGuard(HashMapJoinStorage& storage) : storage_(storage) {
+    explicit OperationGuard(KeyedJoinStorage& storage) : storage_(storage) {
       std::lock_guard<pool::engine::Mutex> lock(storage_.mu_);
       if (storage_.state_ != State::kRunning) {
         if (storage_.state_ == State::kStopping ||
@@ -336,7 +369,7 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     OperationGuard& operator=(const OperationGuard&) = delete;
 
    private:
-    HashMapJoinStorage& storage_;
+    KeyedJoinStorage& storage_;
   };
 
   template <typename Callback>
@@ -493,7 +526,7 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
       item->cancelCallback.reset();
     }
 
-    bestEffort([&callback, &item] { callback(item->values); });
+    bestEffort([&] { deliverExpiry(item, callback); });
     removeIfSame(key, item, true);
   }
 
@@ -546,8 +579,43 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
     }
   }
 
+  void reportError(const std::exception_ptr& error) {
+    errorsTotal_->inc();
+    env_.getLogger().error("join storage failure", {log::Field::Str("stream", config_.name), log::Field::Err(joinExceptionText(error))});
+  }
+
+  JoinValues readValues(const std::shared_ptr<Item>& item) {
+    if (!item->payloadSaved) return {};
+    auto data = userver::engine::AsyncNoTracing(*config_.blocking, [payload = payload_, id = item->payloadId] { return payload->get(id); }).Get();
+    return decodeJoinValues(data, config_);
+  }
+
+  void writeValues(const std::shared_ptr<Item>& item, const JoinValues& values) {
+    auto data = encodeJoinValues(values, config_);
+    item->payloadSaved = true;
+    const auto ttl = item->deadline ? std::max(Duration::zero(), *item->deadline - std::chrono::steady_clock::now()) : config_.ttl;
+    userver::engine::AsyncNoTracing(*config_.blocking, [payload = payload_, id = item->payloadId, data = std::move(data), ttl] { payload->put(id, data, ttl); }).Get();
+  }
+
+  void deleteValues(const std::shared_ptr<Item>& item) {
+    if (!item->payloadSaved) return;
+    userver::engine::AsyncNoTracing(*config_.blocking, [payload = payload_, id = item->payloadId] { payload->erase(id); }).Get();
+    item->payloadSaved = false;
+  }
+
+  void deliverExpiry(const std::shared_ptr<Item>& item, const JoinValueFunction& callback) {
+    if (!payload_) { callback(item->values, {}); return; }
+    JoinValues values;
+    std::exception_ptr error;
+    try { values = readValues(item); deleteValues(item); }
+    catch (...) { error = std::current_exception(); }
+    if (error) { reportError(error); values.clear(); }
+    callback(values, error);
+  }
+
   IServiceEnvironment& env_;
   JoinStorageConfig config_;
+  std::shared_ptr<JoinPayload> payload_;
   bool metricsEnabled_{};
   mutable pool::engine::Mutex mu_;
   pool::engine::ConditionVariable stateChanged_;
@@ -561,10 +629,14 @@ class HashMapJoinStorage final : public IJoinStorage<K> {
 
   std::unique_ptr<metrics::Int64Gauge> gaugeCount_;
   std::unique_ptr<metrics::Int64Counter> evictionsTotal_;
+  std::unique_ptr<metrics::Int64Counter> errorsTotal_;
 
   // Must be destroyed before every field captured by expiry coroutines.
   std::optional<pool::concurrent::BackgroundTaskStorage> expiryTasks_;
 };
+
+template <typename K, typename Hash = std::hash<K>, typename Equal = std::equal_to<K>>
+using HashMapJoinStorage = KeyedJoinStorage<K, Hash, Equal>;
 
 template <typename K, typename Hash = std::hash<K>,
           typename Equal = std::equal_to<K>>
@@ -576,18 +648,11 @@ std::unique_ptr<IJoinStorage<K>> makeHashMapJoinStorage(
 
 template <typename K, typename Hash = std::hash<K>,
           typename Equal = std::equal_to<K>>
-std::unique_ptr<IJoinStorage<K>> makeJoinStorage(api::JoinStorageType type,
+std::unique_ptr<IJoinStorage<K>> makeJoinStorage(const servicelib::config::JoinStorageGroup& group,
                                                  IServiceEnvironment& env,
                                                  JoinStorageConfig config) {
-  switch (type) {
-    case api::JoinStorageType::kHashMap:
-      return makeHashMapJoinStorage<K, Hash, Equal>(env, std::move(config));
-    case api::JoinStorageType::kUndefined:
-    case api::JoinStorageType::kRocksDB:
-    case api::JoinStorageType::kAerospike:
-      throw UnsupportedStoreError();
-  }
-  throw UnsupportedStoreError();
+  group.Validate();
+  return std::make_unique<KeyedJoinStorage<K, Hash, Equal>>(env, std::move(config), group);
 }
 
 }  // namespace servicelib::store

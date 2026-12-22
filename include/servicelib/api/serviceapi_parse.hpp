@@ -70,7 +70,8 @@ constexpr userver::utils::TrivialBiMap kTransformationTypeMap = [](auto selector
       .Case("Delay", TransformationType::kDelay)
       .Case("When", TransformationType::kWhen)
       .Case("SubStream", TransformationType::kSubStream)
-      .Case("Query", TransformationType::kQuery);
+      .Case("Query", TransformationType::kQuery)
+      .Case("Convert", TransformationType::kConvert);
 };
 
 inline TransformationType Parse(const userver::formats::yaml::Value& value,

@@ -49,7 +49,7 @@ Graph wiring and immutable runtime relationships are established once during sta
 
 | Semantics | Behavior |
 |---|---|
-| `FunctionCall` | Invoke the next consumer directly; optionally dispatch asynchronously |
+| `FunctionCall` | Invoke the next consumer directly |
 | `TaskPool` | Schedule work on a named bounded task pool |
 | `PriorityTaskPool` | Schedule work using request priority |
 | `Parallel` | Dispatch independently through userver's task processor |

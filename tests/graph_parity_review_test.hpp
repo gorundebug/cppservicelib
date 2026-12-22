@@ -117,12 +117,14 @@ UTEST_MT(GraphParityReview, MixedSplitMergeAndParallelDrainUseRealScheduler, 1) 
     config::LinkConfig link;
     link.from = 2;
     link.to = id;
-    link.callSemantics = config::MakeCallSemanticsGroup(api::CallSemantics::kFunctionCall, {}, 0, true);
+    link.callSemantics = config::MakeCallSemanticsGroup(api::CallSemantics::kFunctionCall);
+    link.order = id == 4 ? 1 : 3;
     config.links.push_back(link);
   }
   config::LinkConfig parallel;
   parallel.from = 2;
   parallel.to = 5;
+  parallel.order = 2;
   parallel.callSemantics = config::MakeCallSemanticsGroup(api::CallSemantics::kParallelCall);
   config.links.push_back(parallel);
 
@@ -221,6 +223,27 @@ UTEST(GraphParityReview, LocalEdgesInheritOrResolveSerdeWithoutEncoding) {
   userverReviewSerdeCalls.store(0);
   checkLocalGraphSerde<UserverReviewValue, 2>(false);
   checkLocalGraphSerde<UserverReviewOpaque, 3>(true);
+}
+
+UTEST_MT(GraphParityReview, ConvertUsesNativeTypeConversion, 1) {
+  using namespace servicelib;
+  GraphReviewConfig config;
+  auto inputConfig = graphReviewNode<config::InputStreamConfig>(1, "input");
+  auto convertConfig = graphReviewNode<config::ConvertStreamConfig>(2, "convert");
+  auto sinkConfig = graphReviewNode<config::SinkStreamConfig>(3, "result");
+  config.streams = {inputConfig, convertConfig, sinkConfig};
+  GraphReviewEnvironment<6> environment(config);
+  using Context = GraphReviewEnvironment<6>::Base;
+  auto input = makeInputStream<int, int, int, Context>(inputConfig, nullptr, environment);
+  auto& converted = input->convert(convertConfig, StreamType<long long>{});
+  std::vector<long long> observed;
+  converted.sink(sinkConfig, StreamType<int>{}, make_function([&](MessageContext, const long long& value) {
+    observed.push_back(value);
+  }, "result"));
+  environment.startExecutionRuntime();
+  input->consume(MessageContext{}, Payload<int>::make(42));
+  EXPECT_EQ(observed, (std::vector<long long>{42}));
+  EXPECT_TRUE(environment.stopExecutionRuntime(servicelib::Context{}));
 }
 
 UTEST(GraphParityReview, ParallelCoroutineCancellationDrainsActiveWork) {

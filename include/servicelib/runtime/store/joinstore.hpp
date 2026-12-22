@@ -14,10 +14,14 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <exception>
+#include <memory>
+#include <servicelib/runtime/serde/serde.hpp>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <userver/engine/task/task_processor_fwd.hpp>
 #include <servicelib/runtime/config/stream_types.hpp>
 #include <servicelib/runtime/store/storage.hpp>
 
@@ -31,7 +35,7 @@ using JoinValues = std::vector<std::vector<std::any>>;
 //    per-key lock;
 //  * callbacks supplied for the same key must be semantically equivalent; the
 //    first callback is retained for TTL expiry, matching the Go implementation.
-using JoinValueFunction = std::function<bool(JoinValues&)>;
+using JoinValueFunction = std::function<bool(JoinValues&, std::exception_ptr)>;
 
 struct JoinStorageConfig {
   using Duration = std::chrono::steady_clock::duration;
@@ -39,6 +43,8 @@ struct JoinStorageConfig {
   std::string name;
   Duration ttl{};
   bool renewTtl = false;
+  std::vector<std::shared_ptr<const serde::Serializer>> serializers{};
+  userver::engine::TaskProcessor* blocking = nullptr;
 };
 
 inline JoinStorageConfig makeJoinStorageConfig(

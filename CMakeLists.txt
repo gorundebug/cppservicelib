@@ -39,6 +39,23 @@ target_include_directories(servicelib INTERFACE
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(servicelib INTERFACE OpenSSL::Crypto)
 
+option(SERVICELIB_ENABLE_ROCKSDB "Enable temporary RocksDB Join storage" OFF)
+option(SERVICELIB_ENABLE_AEROSPIKE "Enable temporary Aerospike Join storage" OFF)
+if(SERVICELIB_ENABLE_ROCKSDB)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(JoinRocksDB REQUIRED IMPORTED_TARGET rocksdb)
+  target_compile_definitions(servicelib INTERFACE SERVICELIB_JOIN_ROCKSDB=1)
+  target_link_libraries(servicelib INTERFACE PkgConfig::JoinRocksDB)
+endif()
+if(SERVICELIB_ENABLE_AEROSPIKE)
+  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+  find_package(AerospikeNative REQUIRED)
+  target_compile_definitions(servicelib INTERFACE SERVICELIB_JOIN_AEROSPIKE=1)
+  target_link_libraries(servicelib INTERFACE AerospikeNative::aerospike)
+  install(FILES cmake/FindAerospikeNative.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/servicelib)
+endif()
+
+
 if(SERVICELIB_ENABLE_S3)
   find_package(userver CONFIG REQUIRED COMPONENTS s3api)
   find_package(pugixml REQUIRED)

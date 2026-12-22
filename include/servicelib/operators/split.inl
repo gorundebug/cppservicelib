@@ -56,7 +56,8 @@
     using Dispatchers = decltype(dispatcherTypes(
         std::make_index_sequence<std::tuple_size_v<T>>{}));
     Dispatchers dispatchers_{};
-    std::array<bool, std::tuple_size_v<T>> asyncBranches_{};
+    std::array<int, std::tuple_size_v<T>> branchOrders_{};
+    std::array<std::size_t, std::tuple_size_v<T>> dispatchOrder_{};
 
     template <std::size_t I>
     void prepareBranch() {
@@ -71,30 +72,37 @@
         caller.emplace(environment.template prepareTypedCaller<_Tp>(
             *this, consumer, branch.getName()));
       }
-      asyncBranches_[I] = caller->isAsync();
+      if (auto runtime = environment.getRuntimeConfigSnapshot()) {
+        if (const auto* link = runtime->GetLink(static_cast<int>(this->getConfigId()), static_cast<int>(consumer.getBase().getConfigId()))) {
+          branchOrders_[I] = link->order;
+        }
+      }
     }
 
     template <std::size_t... I>
     void prepareBranches(std::index_sequence<I...>) {
       (prepareBranch<I>(), ...);
+      dispatchOrder_ = {I...};
+      std::stable_sort(dispatchOrder_.begin(), dispatchOrder_.end(), [this](auto left, auto right) {
+        const auto lhs = branchOrders_[left], rhs = branchOrders_[right];
+        return lhs > 0 && (rhs == 0 || lhs < rhs);
+      });
+    }
+
+    template <std::size_t I>
+    void dispatchBranch(MessageContext& context, Payload<_Tp>& payload, bool last) {
+      auto& caller = *std::get<I>(dispatchers_);
+      if (last) caller.consume(std::move(context), std::move(payload));
+      else caller.consume(context, payload);
     }
 
     template <std::size_t... I>
     void dispatchBranches(MessageContext context, Payload<_Tp> payload,
                           std::index_sequence<I...>) {
+      constexpr std::array dispatchers{&SplitBase::template dispatchBranch<I>...};
       std::size_t remaining = sizeof...(I);
-      // Two stable passes preserve async-first ordering without sorting away
-      // the branch types or scheduling any extra work.
-      for (const bool async : {true, false}) {
-        (([&] {
-          if (asyncBranches_[I] != async) return;
-          auto& caller = *std::get<I>(dispatchers_);
-          if (--remaining == 0) {
-            caller.consume(std::move(context), std::move(payload));
-          } else {
-            caller.consume(context, payload);
-          }
-        }()), ...);
+      for (const auto index : dispatchOrder_) {
+        (this->*dispatchers[index])(context, payload, --remaining == 0);
       }
     }
 
