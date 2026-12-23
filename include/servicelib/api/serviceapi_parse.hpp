@@ -193,16 +193,33 @@ inline RabbitMQExchangeType Parse(const userver::formats::yaml::Value& value,
   return userver::utils::ParseFromValueString(value, kRabbitMQExchangeTypeMap);
 }
 
-constexpr userver::utils::TrivialBiMap kProcessPatternMap = [](auto selector) {
+constexpr userver::utils::TrivialBiMap kVisualStyleMap = [](auto selector) {
   return selector()
-      .Case("Undefined", ProcessPattern::kUndefined)
-      .Case("Execute", ProcessPattern::kExecute)
-      .Case("Collect", ProcessPattern::kCollect);
+      .Case("read", VisualStyle::kRead)
+      .Case("report", VisualStyle::kReport)
+      .Case("invoke", VisualStyle::kInvoke)
+      .Case("authorize", VisualStyle::kAuthorize)
+      .Case("verify", VisualStyle::kVerify)
+      .Case("select", VisualStyle::kSelect)
+      .Case("prepare", VisualStyle::kPrepare)
+      .Case("record", VisualStyle::kRecord)
+      .Case("reserve", VisualStyle::kReserve)
+      .Case("release", VisualStyle::kRelease)
+      .Case("admit", VisualStyle::kAdmit)
+      .Case("reconcile", VisualStyle::kReconcile)
+      .Case("publish", VisualStyle::kPublish)
+      .Case("await", VisualStyle::kAwait)
+      .Case("retry", VisualStyle::kRetry)
+      .Case("analyze", VisualStyle::kAnalyze)
+      .Case("route", VisualStyle::kRoute)
+      .Case("purge", VisualStyle::kPurge)
+      .Case("account", VisualStyle::kAccount)
+      .Case("authenticate", VisualStyle::kAuthenticate);
 };
 
-inline ProcessPattern Parse(const userver::formats::yaml::Value& value,
-                    userver::formats::parse::To<ProcessPattern>) {
-  return userver::utils::ParseFromValueString(value, kProcessPatternMap);
+inline VisualStyle Parse(const userver::formats::yaml::Value& value,
+                    userver::formats::parse::To<VisualStyle>) {
+  return userver::utils::ParseFromValueString(value, kVisualStyleMap);
 }
 
 constexpr userver::utils::TrivialBiMap kLogLevelMap = [](auto selector) {
