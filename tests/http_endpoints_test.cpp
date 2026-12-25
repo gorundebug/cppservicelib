@@ -604,6 +604,71 @@ UTEST(HttpDataSource, CancellationIsVisibleAndPendingAgeIsObservable) {
   endpoint.stop(servicelib::Context{});
 }
 
+struct UnansweredSourceHandler final {
+  using State = int;
+  using Request = std::string;
+  using Response = std::string;
+  std::chrono::steady_clock::duration timeout{};
+  std::stop_token cancellation;
+  std::exception_ptr* ended{};
+
+  servicelib::BeginResult<State> beginRequest(
+      servicelib::MessageContext context, auto&, auto&) {
+    if (timeout > std::chrono::steady_clock::duration::zero()) {
+      context = std::move(context).withDeadline(
+          std::chrono::steady_clock::now() + timeout);
+    }
+    return {std::move(context).withExternalCancellation(cancellation), 0};
+  }
+  void consumeMessage(servicelib::MessageContext, auto&, State&, auto&, auto) {}
+  std::string getMessageId(servicelib::MessageContext, auto&, State&,
+                           const std::string&) {
+    return {};
+  }
+  void endRequest(servicelib::MessageContext, auto&, std::exception_ptr error,
+                  State&, auto&) {
+    *ended = error;
+  }
+};
+
+// The context returned by BeginRequest bounds the wait for Done, as in Go.
+UTEST(HttpDataSource, HandlerContextEndsTheWaitForResult) {
+  for (const bool useDeadline : {true, false}) {
+    SCOPED_TRACE(useDeadline);
+    TestEnvironment environment;
+    std::exception_ptr ended;
+    std::stop_source cancellation;
+    servicelib::datasource::http::UserverEndpoint<std::string, std::string,
+                                                  UnansweredSourceHandler>
+        endpoint{environment, 1,
+                 UnansweredSourceHandler{
+                     useDeadline ? std::chrono::milliseconds{30}
+                                 : std::chrono::milliseconds{0},
+                     cancellation.get_token(), &ended},
+                 [](servicelib::MessageContext,
+                    servicelib::Payload<std::string>) {},
+                 true};
+    endpoint.start(servicelib::Context{});
+    auto request = userver::server::http::HttpRequestBuilder{}
+                       .SetMethod(userver::server::http::HttpMethod::kPost)
+                       .SetRequestPath("/messages")
+                       .Build();
+    auto task = userver::utils::Async(
+        "unanswered-http-request", [&] { return endpoint.handle(*request); });
+    if (!useDeadline) {
+      userver::engine::SleepFor(std::chrono::milliseconds{30});
+      cancellation.request_stop();
+    }
+    task.WaitFor(std::chrono::seconds{2});
+    const bool finished = task.IsFinished();
+    EXPECT_TRUE(finished) << "the request ignored the context of its handler";
+    if (!finished) task.RequestCancel();
+    static_cast<void>(task.Get());
+    EXPECT_TRUE(ended);
+    endpoint.stop(servicelib::Context{});
+  }
+}
+
 class MockSinkClient final : public servicelib::datasink::http::Client {
  public:
   servicelib::datasink::http::Response perform(

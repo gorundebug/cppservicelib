@@ -155,7 +155,6 @@ struct NativeSourceHandler {
 struct NativeSinkHandler {
   using State=int;
   void onError(MessageContext,auto&,std::exception_ptr) {ADD_FAILURE()<<"unexpected native sink error";}
-  std::string getStreamId(MessageContext ctx,const std::string&) {return std::string{ctx.streamId()};}
   BeginResult<State> beginRequest(MessageContext ctx,auto&) {return {ctx,0};}
   void consumeMessage(MessageContext,auto&,State&,const std::string& value,datasink::nats::SinkMessage<Outcome>& msg) {
     msg.value=value;

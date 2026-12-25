@@ -21,9 +21,6 @@ struct Handler final {
   userver::engine::SingleUseEvent* beginEntered{};
   userver::engine::SingleUseEvent* releaseBegin{};
   std::atomic<unsigned>* probes{};
-  std::string getStreamId(servicelib::MessageContext, const std::string& value) {
-    return value == "probe" ? "probe" : "drain";
-  }
   servicelib::BeginResult<State> beginRequest(servicelib::MessageContext context, auto&) {
     if (beginEntered && context.streamId() != "probe") {
       beginEntered->Send();
@@ -51,7 +48,8 @@ bool waitForClosed(auto& endpoint, std::atomic<unsigned>& probes) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
   while (std::chrono::steady_clock::now() < deadline) {
     const auto before = probes.load();
-    endpoint.consume(servicelib::MessageContext{}, servicelib::Payload<std::string>::make("probe"));
+    endpoint.consume(servicelib::MessageContext{}.withStreamId("probe"),
+                     servicelib::Payload<std::string>::make("probe"));
     if (probes.load() == before) return true;
     userver::engine::Yield();
   }

@@ -34,6 +34,7 @@
 #include <userver/utils/uuid7.hpp>
 
 #include <servicelib/datasource/detail/request_admission.hpp>
+#include <servicelib/datasource/detail/wait_for_result.hpp>
 #include <servicelib/runtime/stream_tracing.hpp>
 #include <servicelib/runtime/common.hpp>
 #include <servicelib/runtime/config/dataconnector_types.hpp>
@@ -366,7 +367,9 @@ class UserverEndpoint final : public IUserverEndpoint {
       if (auto* traceSpan = startedSpan.span()) traceSpan->addEvent("consume_message");
       if (hasResult_) {
         try {
-          result->done.Wait();
+          if (!detail::waitForResult(context, result->done)) {
+            throw HttpRequestCancelledError{};
+          }
           doneReceived = true;
         } catch (...) {
           resultWaitFailed = true;

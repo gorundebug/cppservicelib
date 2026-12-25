@@ -89,9 +89,7 @@ class Endpoint final {
   void consume(MessageContext context, Payload<T> payload) {
     if (!enabled_.load(std::memory_order_acquire)) return;
     auto startedSpan = startTrace(context);
-    auto streamId = handler_.getStreamId(context, payload.get());
-    context = std::move(context).withStreamId(std::move(streamId));
-    if (startedSpan.span()) {
+    if (startedSpan.span() && !context.streamId().empty()) {
       tracing::SpanAttrs(startedSpan.span(),
                          {tracing::Attribute::String(
                              "stream_id", std::string{context.streamId()})});

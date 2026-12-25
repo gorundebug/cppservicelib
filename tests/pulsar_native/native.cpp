@@ -83,9 +83,6 @@ struct SinkHandler {
       retained;
   std::shared_ptr<ps::detail::Event> ended;
   std::shared_ptr<ps::detail::Event> hold{}, callbackStarted{};
-  std::string getStreamId(MessageContext c, const std::string&) {
-    return std::string(c.streamId());
-  }
   BeginResult<State> beginRequest(MessageContext c, Stream&) {
     return BeginResult<State>{c, 41};
   }
@@ -120,9 +117,6 @@ template <class R, class E>
 struct TypedSinkHandler {
   using State = int;
   using Stream = SinkStreamContext<std::string, R, E>;
-  std::string getStreamId(MessageContext, const std::string&) {
-    return "typed";
-  }
   BeginResult<State> beginRequest(MessageContext c, Stream&) {
     return BeginResult<State>{c, 0};
   }

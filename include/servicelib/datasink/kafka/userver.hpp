@@ -296,9 +296,7 @@ class Endpoint final {
     auto admission = admission_.acquire();
     if (!admission || !enabled_.load(std::memory_order_acquire)) return;
     auto startedSpan = startTrace(context);
-    auto streamId = handler_.getStreamId(context, payload.get());
-    context = std::move(context).withStreamId(std::move(streamId));
-    if (startedSpan.span()) {
+    if (startedSpan.span() && !context.streamId().empty()) {
       tracing::SpanAttrs(startedSpan.span(),
                          {tracing::Attribute::String(
                              "stream_id", std::string{context.streamId()})});

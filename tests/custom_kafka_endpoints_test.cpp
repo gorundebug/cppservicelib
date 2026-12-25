@@ -472,12 +472,32 @@ UTEST(CustomDataSource, CorrelatesPipelineResultUsingStreamContext) {
   EXPECT_EQ(observedResult, 42);
 }
 
+UTEST(WaitingRequests, ResultFindsItsOwnRequest) {
+  TestEnvironment environment;
+  auto& logger = environment.getLogger();
+  servicelib::datasource::detail::WaitingRequests<std::string> waiting;
+  const auto first = std::make_shared<std::string>("first");
+  const auto second = std::make_shared<std::string>("second");
+  // A reply from another transport knows only the stream ID.
+  const auto reply = servicelib::MessageContext{}.withStreamId("shared");
+  const auto firstContext = waiting.bind(reply, "shared", first);
+  EXPECT_EQ(waiting.find(reply, logger, "input"), first);
+  const auto secondContext = waiting.bind(reply, "shared", second);
+  EXPECT_EQ(waiting.find(firstContext, logger, "input"), first);
+  EXPECT_EQ(waiting.find(secondContext, logger, "input"), second);
+  EXPECT_FALSE(waiting.find(reply, logger, "input"));
+
+  waiting.remove("shared", first);
+  EXPECT_FALSE(waiting.find(firstContext, logger, "input"));
+  EXPECT_EQ(waiting.find(reply, logger, "input"), second);
+  waiting.remove("shared", second);
+  EXPECT_FALSE(waiting.find(reply, logger, "input"));
+  EXPECT_EQ(second.use_count(), 1);
+}
+
 struct CustomSinkHandler final {
   using State = int;
   std::string* observed;
-  std::string getStreamId(servicelib::MessageContext, const std::string&) {
-    return "sid";
-  }
   servicelib::BeginResult<State> beginRequest(
       servicelib::MessageContext context, auto&) {
     return {std::move(context), 2};
@@ -513,7 +533,7 @@ UTEST(CustomDataSink, PreservesLifecycleAndCollectsResult) {
     EXPECT_FALSE(error);
     callbackCalled = true;
   });
-  endpoint.consume(servicelib::MessageContext{},
+  endpoint.consume(servicelib::MessageContext{}.withStreamId("sid"),
                    servicelib::Payload<std::string>::make("value"));
   EXPECT_EQ(observed, "sid:value");
   EXPECT_EQ(result, 42);
@@ -527,7 +547,7 @@ UTEST(CustomDataSink, UnsampledRequestDoesNotResolveTracingConfiguration) {
   servicelib::datasink::localsink::Endpoint<std::string, int, CustomSinkHandler>
       endpoint{stream, CustomSinkHandler{&observed}};
   const auto before = environment.serviceConfigReads();
-  endpoint.consume(servicelib::MessageContext{},
+  endpoint.consume(servicelib::MessageContext{}.withStreamId("sid"),
                    servicelib::Payload<std::string>::make("value"));
   EXPECT_EQ(environment.serviceConfigReads(), before);
   EXPECT_EQ(observed, "sid:value");
@@ -542,11 +562,11 @@ UTEST(CustomDataSink, SampledSpansUseCachedTypedGrouping) {
   servicelib::datasink::localsink::Endpoint<std::string, int, CustomSinkHandler>
       endpoint{stream, CustomSinkHandler{&observed}};
   environment.forbidRuntimeConfigReads = true;
-  endpoint.consume(servicelib::MessageContext{},
+  endpoint.consume(servicelib::MessageContext{}.withStreamId("sid"),
                    servicelib::Payload<std::string>::make("unsampled"));
   EXPECT_TRUE(tracing.spans().empty());
   for (int call = 0; call < 2; ++call) {
-    endpoint.consume(servicelib::MessageContext{}.withSampling(true),
+    endpoint.consume(servicelib::MessageContext{}.withStreamId("sid").withSampling(true),
                      servicelib::Payload<std::string>::make("sampled"));
   }
   EXPECT_EQ(observed, "sid:sampled");
@@ -602,9 +622,6 @@ class FakeKafkaProducer final
 struct KafkaSinkHandler final {
   using State = int;
   std::uint32_t expectedPartitionCount{4};
-  std::string getStreamId(servicelib::MessageContext, const std::string&) {
-    return "kafka-sid";
-  }
   servicelib::BeginResult<State> beginRequest(
       servicelib::MessageContext context, auto&) {
     return {std::move(context), 0};
@@ -648,7 +665,7 @@ UTEST(KafkaDataSink, DisabledTracingPreservesOnlyStreamCorrelation) {
                                    "0123456789abcdef", true, "vendor=value",
                                    "tenant=test"}),
                    servicelib::Payload<std::string>::make("payload"));
-  EXPECT_EQ(producer.observedHeaders.at("x-stream-id"), "kafka-sid");
+  EXPECT_EQ(producer.observedHeaders.at("x-stream-id"), "incoming-stream");
   for (const auto* name : {"traceparent", "tracestate", "baggage", "x-trace"}) {
     EXPECT_EQ(producer.observedHeaders.count(name), 0);
   }
@@ -680,7 +697,7 @@ UTEST(KafkaDataSink, SendsThroughAdapterAndCollectsDeliveryResult) {
                        .withTrace(std::move(trace)),
                    servicelib::Payload<std::string>::make("payload"));
   EXPECT_EQ(producer.observed, "events:key:payload");
-  EXPECT_EQ(producer.observedHeaders.at("x-stream-id"), "kafka-sid");
+  EXPECT_EQ(producer.observedHeaders.at("x-stream-id"), "incoming-stream");
   EXPECT_EQ(producer.observedHeaders.at("traceparent"),
             "00-0123456789abcdef0123456789abcdef-0000000000000001-01");
   EXPECT_EQ(producer.observedHeaders.at("tracestate"), "vendor=value");
@@ -710,9 +727,6 @@ UTEST(KafkaContext, RestoresCanonicalPropagationHeaders) {
 struct SkippingKafkaSinkHandler final {
   using State = int;
   bool* partitionCalled;
-  std::string getStreamId(servicelib::MessageContext, const std::string&) {
-    return "skip-kafka-sid";
-  }
   servicelib::BeginResult<State> beginRequest(
       servicelib::MessageContext context, auto&) {
     return {std::move(context), 0};
@@ -756,9 +770,6 @@ UTEST(KafkaDataSink, DoesNotSelectPartitionForSkippedMessage) {
 
 struct ThrowingPartitionKafkaSinkHandler final {
   using State = int;
-  std::string getStreamId(servicelib::MessageContext, const std::string&) {
-    return "partition-error-kafka-sid";
-  }
   servicelib::BeginResult<State> beginRequest(
       servicelib::MessageContext context, auto&) {
     return {std::move(context), 0};
@@ -814,9 +825,6 @@ class FailingKafkaProducer final
 
 struct AsyncFailingKafkaSinkHandler final {
   using State = int;
-  std::string getStreamId(servicelib::MessageContext, const std::string&) {
-    return "async-failed-kafka-sid";
-  }
   servicelib::BeginResult<State> beginRequest(
       servicelib::MessageContext context, auto&) {
     return {std::move(context), 0};

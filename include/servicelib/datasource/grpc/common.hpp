@@ -28,6 +28,7 @@
 #include <userver/utils/uuid7.hpp>
 
 #include <servicelib/datasource/detail/request_admission.hpp>
+#include <servicelib/datasource/detail/wait_for_result.hpp>
 #include <servicelib/runtime/stream_tracing.hpp>
 #include <servicelib/runtime/common.hpp>
 #include <servicelib/runtime/config/dataconnector_types.hpp>
@@ -48,31 +49,7 @@ class RpcCancelledError final : public std::runtime_error {
 
 inline void waitForResult(const MessageContext& context,
                           userver::engine::SingleUseEvent& ready) {
-  if (ready.IsReady()) return;
-  if (context.cancelled()) throw RpcCancelledError();
-
-  userver::engine::SingleUseEvent cancelled;
-  std::atomic<bool> cancellationSent{false};
-  auto cancel = [&] {
-    if (!cancellationSent.exchange(true, std::memory_order_acq_rel)) {
-      cancelled.Send();
-    }
-  };
-  std::stop_callback onStop(context.stopToken(), cancel);
-  using StopCallback = std::stop_callback<decltype(cancel)>;
-  std::vector<std::unique_ptr<StopCallback>> externalStops;
-  externalStops.reserve(context.externalStopTokens().size());
-  for (const auto& token : context.externalStopTokens()) {
-    externalStops.emplace_back(std::make_unique<StopCallback>(token, cancel));
-  }
-  auto wait = userver::engine::MakeWaitAny(ready, cancelled);
-  const auto deadline = context.deadline()
-      ? userver::engine::Deadline::FromTimePoint(*context.deadline())
-      : userver::engine::Deadline{};
-  static_cast<void>(wait.WaitUntil(deadline));
-  // Completion remains authoritative if it raced cancellation. Finalization
-  // separately drains active callbacks before releasing their captures.
-  if (!ready.IsReady()) throw RpcCancelledError();
+  if (!detail::waitForResult(context, ready)) throw RpcCancelledError();
 }
 
 inline MessageContext messageContext(
@@ -523,7 +500,8 @@ class Endpoint : public IEndpoint {
 
   template <typename CompletionReady>
   void finish(const std::shared_ptr<Request>& request,
-              std::exception_ptr& error, CompletionReady&& completionReady) {
+              std::exception_ptr& error, bool resultWaitFailed,
+              CompletionReady&& completionReady) {
     // Native RPC/task cancellation must reach contexts retained by downstream
     // work, not merely interrupt this coroutine's wait. Notify before taking
     // the lifetime lock so cancellation callbacks can finish admitted work.
@@ -532,9 +510,13 @@ class Endpoint : public IEndpoint {
     }
     userver::engine::TaskCancellationBlocker blocker;
     std::unique_lock lifetimeLock(request->lifetimeMutex);
-    if (error && std::forward<CompletionReady>(completionReady)()) {
-      error = nullptr;
-      if (auto* traceSpan = request->span.get()) traceSpan->addEvent("done_received");
+    if (error && resultWaitFailed) {
+      if (std::forward<CompletionReady>(completionReady)()) {
+        error = nullptr;
+        if (auto* traceSpan = request->span.get()) traceSpan->addEvent("done_received");
+      } else {
+        recordFailure(request, error);
+      }
     }
     if (request->pendingInserted.exchange(false, std::memory_order_acq_rel)) {
       static_cast<void>(pending_.pop(std::string{request->context.streamId()}));
@@ -555,6 +537,8 @@ class Endpoint : public IEndpoint {
     // Destroy user captures outside callbacksMutex: their destructors may
     // release or use another saved ResultContext.
     callbacks.clear();
+    // EndRequest decides the final result, as in Go: returning recovers from
+    // the error, throwing reports or replaces it.
     try {
       handler_.endRequest(request->context, streamContext_, error,
                           request->state);
@@ -563,13 +547,14 @@ class Endpoint : public IEndpoint {
       if (auto* traceSpan = request->span.get()) {
         tracing::SpanError(traceSpan, tracing::ExceptionMessage(endError));
       }
-      if (!error) std::rethrow_exception(endError);
+      throw;
     }
+    error = nullptr;
   }
 
   void finish(const std::shared_ptr<Request>& request,
               std::exception_ptr& error) {
-    finish(request, error, [] { return false; });
+    finish(request, error, false, [] { return false; });
   }
 
   void consumeResult(MessageContext context, Payload<R> payload) {

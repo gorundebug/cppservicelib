@@ -290,6 +290,75 @@ UTEST(GrpcDataSource, SupportsAllFourMethodTypesAndCorrelation) {
                servicelib::OperationCancelledError);
 }
 
+struct FinalResultHandler final : SourceHandler {
+  bool recover{};
+  std::exception_ptr* observed{};
+
+  void consumeMessage(servicelib::MessageContext, auto&, State&,
+                      const std::string&, auto, auto&) {
+    throw std::invalid_argument("consume failed");
+  }
+  void endRequest(servicelib::MessageContext, auto&, std::exception_ptr error,
+                  State&) {
+    *observed = error;
+    if (!recover) throw std::out_of_range("replacement");
+  }
+};
+
+// EndRequest decides the final result of the call, as in Go: returning
+// recovers from the error, throwing replaces it.
+UTEST(GrpcDataSource, EndRequestDecidesFinalResult) {
+  const auto context = servicelib::MessageContext{}.withStreamId("final");
+  const auto output = [](servicelib::MessageContext, servicelib::Payload<std::string>) {};
+  for (const bool hasResult : {false, true}) {
+  for (const bool recover : {false, true}) {
+    TestEnvironment environment;
+    SCOPED_TRACE(testing::Message() << "result=" << hasResult << " recover=" << recover);
+    std::exception_ptr observed;
+    const auto check = [&](auto call) {
+      observed = nullptr;
+      if (recover) {
+        EXPECT_NO_THROW(call());
+      } else {
+        EXPECT_THROW(call(), std::out_of_range);
+      }
+      ASSERT_TRUE(observed);
+      EXPECT_THROW(std::rethrow_exception(observed), std::invalid_argument);
+    };
+    servicelib::datasource::grpc::NoStreamingEndpoint<
+        std::string, std::string, std::string, std::string, FinalResultHandler>
+        unary{environment, 1, FinalResultHandler{{}, recover, &observed}, output, hasResult};
+    unary.start(servicelib::Context{});
+    check([&] {
+      EXPECT_EQ(unary.handle(context, std::string{"one"}), "");
+    });
+    unary.stop(servicelib::Context{});
+    servicelib::datasource::grpc::ServerStreamingEndpoint<
+        std::string, std::string, std::string, std::string, FinalResultHandler>
+        server{environment, 2, FinalResultHandler{{}, recover, &observed}, output, hasResult};
+    server.start(servicelib::Context{});
+    FakeWriter writer;
+    check([&] { server.handle(context, std::string{"two"}, writer); });
+    server.stop(servicelib::Context{});
+    servicelib::datasource::grpc::ClientStreamingEndpoint<
+        std::string, std::string, std::string, std::string, FinalResultHandler>
+        client{environment, 3, FinalResultHandler{{}, recover, &observed}, output, hasResult};
+    client.start(servicelib::Context{});
+    FakeReader reader{{"three"}};
+    check([&] { EXPECT_EQ(client.handle(context, reader), ""); });
+    client.stop(servicelib::Context{});
+    servicelib::datasource::grpc::BidirectionalStreamingEndpoint<
+        std::string, std::string, std::string, std::string, FinalResultHandler>
+        bidi{environment, 4, FinalResultHandler{{}, recover, &observed}, output, hasResult};
+    bidi.start(servicelib::Context{});
+    FakeReaderWriter stream;
+  stream.FakeReader::values = {"four"};
+    check([&] { bidi.handle(context, stream); });
+    bidi.stop(servicelib::Context{});
+  }
+  }
+}
+
 struct SinkHandler final {
   using State = int;
   std::vector<std::string>* responses{};

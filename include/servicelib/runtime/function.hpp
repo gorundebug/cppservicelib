@@ -10,8 +10,10 @@
  */
 #pragma once
 
+#include <functional>
 #include <regex>
 #include <sstream>
+#include <type_traits>
 
 #include <servicelib/runtime/base.hpp>
 #include <servicelib/runtime/context.hpp>
@@ -150,6 +152,12 @@ struct StreamFunction final {
   auto operator()(T&&... t)
       -> decltype(f_(std::forward<T>(std::declval<T>())...)) {
     return f_(std::forward<T>(t)...);
+  }
+
+  // The user's function object, also behind the std::ref of generated code.
+  auto& target() noexcept {
+    return static_cast<std::unwrap_reference_t<std::remove_reference_t<_F>>&>(
+        f_);
   }
 
   bool isInternalType() const noexcept {

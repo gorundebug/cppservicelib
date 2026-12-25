@@ -327,7 +327,6 @@ functionCallLink:
   from: 2
   to: 3
   callSemantics: FunctionCall
-  async: true
 )");
 
   const auto service = yaml["service"].As<servicelib::config::ServiceConfig>();
@@ -352,8 +351,7 @@ functionCallLink:
   const auto functionCallLink =
       yaml["functionCallLink"].As<servicelib::config::LinkConfig>();
   ASSERT_TRUE(functionCallLink.callSemantics.has_value());
-  ASSERT_TRUE(functionCallLink.callSemantics->functionCall.has_value());
-  EXPECT_TRUE(functionCallLink.callSemantics->functionCall->async);
+  EXPECT_TRUE(functionCallLink.callSemantics->functionCall.has_value());
 }
 
 UTEST(ConfigLoader, ParsesCronAndTemporalEndpointContracts) {

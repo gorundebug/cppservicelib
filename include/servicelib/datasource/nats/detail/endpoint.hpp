@@ -30,8 +30,8 @@
 #include <servicelib/runtime/datasource.hpp>
 #include <servicelib/runtime/environment/environment.hpp>
 #include <servicelib/runtime/environment/tracing/tracing.hpp>
-#include <servicelib/runtime/store/rotatingmap.hpp>
 #include <servicelib/datasource/detail/result_context.hpp>
+#include <servicelib/datasource/detail/waiting_requests.hpp>
 
 // NATS owns its lifecycle; only the common result-correlation state is shared.
 // Done finalizes graph processing and never acknowledges a JetStream message.
@@ -67,7 +67,7 @@ class EndpointState final {
         endpointName_(std::move(endpointName)), producer_(producer),
         ownedHandler_(std::move(handler)), handler_(&*ownedHandler_),
         streamContext_(std::move(output), std::move(errorOutput)),
-        hasResult_(hasResult), pending_(std::chrono::seconds{30}),
+        hasResult_(hasResult),
         metrics_(environment.getMetrics(), environment.getLogger(),
                  std::move(connectorName), endpointName_) {}
 
@@ -88,7 +88,6 @@ class EndpointState final {
     requestStopSource_ = std::stop_source{};
     context = context.withExternalCancellation(requestStopSource_.get_token());
     stopped_ = false;
-    if (hasResult_) pending_.start(context);
     try {
       producer_.start(context, [this](MessageContext messageContext, Payload<Input> payload) {
         submit(std::move(messageContext), std::move(payload));
@@ -96,7 +95,6 @@ class EndpointState final {
         handler_->onError(MessageContext{owner}, streamContext_, std::move(error));
       });
     } catch (...) {
-      if (hasResult_) pending_.stop(context);
       started_.store(false, std::memory_order_release);
       throw;
     }
@@ -117,7 +115,6 @@ class EndpointState final {
       // user producer honoring its noexcept-style stop contract.
     }
     tasks_.CancelAndWait();
-    if (hasResult_) pending_.stop(std::move(context));
   }
 
   // Result stream entry point. GetMessageId and callbacks may execute
@@ -128,15 +125,15 @@ class EndpointState final {
       metrics_.missingStreamId();
       return;
     }
-    const auto found = pending_.get(std::string{context.streamId()});
-    if (!found) {
+    const auto result =
+        pending_.find(context, environment_.getLogger(), endpointName_);
+    if (!result) {
       metrics_.lateResult(context.streamId());
       return;
     }
-    const auto& result = *found;
     std::shared_lock lifetimeLock(result->lifetimeMutex);
-    const auto current = pending_.get(std::string{context.streamId()});
-    if (!current || *current != result) {
+    if (pending_.find(context, environment_.getLogger(), endpointName_) !=
+        result) {
       metrics_.lateResult(context.streamId());
       if (auto* traceSpan = result->span.get()) traceSpan->addEvent("late_result");
       return;
@@ -266,7 +263,7 @@ class EndpointState final {
     bool resultWaitFailed = false;
     try {
       if (hasResult_) {
-        pending_.set(streamId, result);
+        context = pending_.bind(std::move(context), streamId, result);
         metrics_.pendingAdd(streamId);
       }
       try {
@@ -360,7 +357,7 @@ class EndpointState final {
       }
     }
     if (hasResult_) {
-      static_cast<void>(pending_.pop(streamId));
+      pending_.remove(streamId, result);
       metrics_.pendingRemove(streamId);
     }
     result->retireCallbacks();
@@ -391,7 +388,7 @@ class EndpointState final {
   Handler* handler_;
   StreamContext streamContext_;
   bool hasResult_;
-  store::RotatingMap<std::string, std::shared_ptr<Result>> pending_;
+  datasource::detail::WaitingRequests<Result> pending_;
   DataSourceEndpointMetrics metrics_;
   userver::engine::Mutex concurrencyMutex_;
   userver::engine::ConditionVariable concurrencyCv_;

@@ -77,7 +77,7 @@ Results retire after completion; callbacks are at most one concurrent invocation
 per key and bounded to4096 keys of at most4KiB each. Retained native handles fence
 request retirement, cancellation and session epochs.
 
-Sink handlers implement `getStreamId`, `beginRequest`, `consumeMessage`, and
+Sink handlers implement `beginRequest`, `consumeMessage`, and
 `endRequest`. Fill `SinkMessage<R>::message` with binary `data`, `key`, `properties`
 and optional `eventTimestamp`. `send(callback)` is immediate bounded admission;
 its callback `R(const DeliveryResult&)` runs on a stock application task and routes

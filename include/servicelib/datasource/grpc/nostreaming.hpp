@@ -57,16 +57,15 @@ class NoStreamingEndpoint final : public Endpoint<Req, Res, T, R, Handler, E> {
       if (!resultWaitFailed) this->recordFailure(request, error);
     }
     try {
-      this->finish(request, error, [&] {
-        return resultWaitFailed && responseReady.IsReady();
+      this->finish(request, error, resultWaitFailed, [&] {
+        return responseReady.IsReady();
       });
     } catch (...) {
-      if (!error) error = std::current_exception();
+      error = std::current_exception();
     }
     if (response) {
       if (auto* traceSpan = request->span.get()) traceSpan->addEvent("result_received");
     }
-    if (error && resultWaitFailed) this->recordFailure(request, error);
     this->metrics().requestEnd(startedAt, error);
     if (error) std::rethrow_exception(error);
     return response ? std::move(*response) : Res{};

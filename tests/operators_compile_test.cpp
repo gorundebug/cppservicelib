@@ -34,8 +34,10 @@ class OperatorApp final
  public:
   void streamsInit() {}
   int start() { return 0; }
+  bool rejectDelays = false;
   void delay(servicelib::Context, servicelib::pool::IDelayPool::Duration,
              std::function<void()> task) override {
+    if (rejectDelays) throw std::runtime_error("delay rejected");
     task();
   }
   void parallel(std::function<void()> task) override { task(); }
@@ -319,6 +321,69 @@ TEST(Operators, SinkResultReentersTheStreamGraph) {
   EXPECT_EQ(request, 9);
   EXPECT_EQ(result, "done");
   EXPECT_EQ(sink.getEndpointId(), 23);
+}
+
+struct RejectedDelay final {
+  int calls = 0;
+  std::exception_ptr error;
+
+  std::chrono::milliseconds operator()(servicelib::MessageContext,
+                                       servicelib::IStream&, const int&) {
+    return std::chrono::milliseconds(1);
+  }
+
+  void delayError(servicelib::MessageContext context, servicelib::IStream&,
+                  const int& value, std::exception_ptr failure, auto out) {
+    ++calls;
+    error = failure;
+    out.out(std::move(context), value + 1);
+  }
+};
+
+TEST(Operators, RejectedDelayIsHandledByDelayError) {
+  auto& app = operatorApp();
+  auto input = inputStream<int>(app, 830, "rejected-delay-input");
+  RejectedDelay function;
+  servicelib::config::DelayStreamConfig config;
+  config.id = 831;
+  auto& delayed =
+      input->delay(config, servicelib::StreamFunction(std::ref(function)));
+  int observed = 0;
+  delayed.sink(sinkConfig(832, "rejected-delay-output"),
+               servicelib::StreamType<int>{},
+               servicelib::StreamFunction(
+                   [&observed](servicelib::MessageContext, const int& value) {
+                     observed = value;
+                   }));
+
+  app.rejectDelays = true;
+  EXPECT_NO_THROW(input->consume(servicelib::MessageContext{}, servicelib::Payload<int>::make(41)));
+  app.rejectDelays = false;
+  EXPECT_EQ(function.calls, 1);
+  EXPECT_THROW(std::rethrow_exception(function.error), std::runtime_error);
+  EXPECT_EQ(observed, 42);
+}
+
+TEST(Operators, RejectedDelayWithoutDelayErrorReachesTheCaller) {
+  auto& app = operatorApp();
+  auto input = inputStream<int>(app, 833, "unhandled-delay-input");
+  servicelib::config::DelayStreamConfig config;
+  config.id = 834;
+  auto& delayed = input->delay(
+      config, servicelib::StreamFunction([](servicelib::MessageContext,
+                                            servicelib::StreamBase&, const int&) {
+        return std::chrono::milliseconds(1);
+      }));
+  delayed.sink(sinkConfig(835, "unhandled-delay-output"),
+               servicelib::StreamType<int>{},
+               servicelib::StreamFunction(
+                   [](servicelib::MessageContext, const int&) {
+                   }));
+
+  app.rejectDelays = true;
+  EXPECT_THROW(input->consume(servicelib::MessageContext{}, servicelib::Payload<int>::make(1)),
+               std::runtime_error);
+  app.rejectDelays = false;
 }
 
 TEST(Operators, DelayUsesRuntimeSchedulerAndPreservesMessageContext) {

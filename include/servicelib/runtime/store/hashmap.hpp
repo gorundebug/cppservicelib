@@ -140,7 +140,7 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
     // flight may be waiting for mu_ in scheduleExpiryNow().
     for (const auto& item : items) {
       std::lock_guard<pool::engine::Mutex> itemLock(item->mu);
-      item->cancelCallback.reset();
+      item->cancelCallbacks.clear();
     }
 
     if (rotationTask_.IsValid()) {
@@ -198,6 +198,7 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
           // time.Now().Add(ttl). A Context deadline remains absolute: unlike a
           // Go context, this C++ Context does not automatically request its
           // stop_token when the time point elapses.
+          candidate->contextBound = contextDeadline.has_value();
           candidate->deadline =
               contextDeadline.has_value()
                   ? *contextDeadline
@@ -229,7 +230,7 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
               armExpiryLocked(key, item, ctx, generation, *item->deadline);
             } catch (...) {
               item->processed = true;
-              item->cancelCallback.reset();
+              item->cancelCallbacks.clear();
               itemLock.unlock();
               removeIfSame(key, item);
               throw;
@@ -252,7 +253,7 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
         item->processed = true;
         ++item->generation;
         auto expiryCallback = item->onExpire;
-        item->cancelCallback.reset();
+        item->cancelCallbacks.clear();
         itemLock.unlock();
         bestEffort([&] { deliverExpiry(item, expiryCallback); });
         removeIfSame(key, item, true);
@@ -260,32 +261,11 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
       }
 
       if (ttl > Duration::zero() && config_.renewTtl && !newlyInserted) {
-        const auto previousDeadline = item->deadline;
-        const std::uint64_t previousGeneration = item->generation;
-        const std::uint64_t previousArmedGeneration =
-            item->armedGeneration.load(std::memory_order_relaxed);
-        const std::uint64_t previousCancelledGeneration =
-            item->cancelledGeneration.load(std::memory_order_relaxed);
+        // Only the logical deadline is renewed. The expiry keeps the context,
+        // callback and timer of the first value, as in Go.
         item->deadline = contextDeadline.has_value()
                              ? *contextDeadline
                              : saturatedAdd(itemNow, ttl);
-        const std::uint64_t generation = ++item->generation;
-        item->cancelCallback.reset();
-        try {
-          // Renewal is part of the operation's commit boundary. Schedule it
-          // before accepting value so a scheduling failure cannot be reported
-          // after the callback has observed a partially committed join.
-          armExpiryLocked(key, item, ctx, generation, *item->deadline);
-        } catch (...) {
-          item->cancelCallback.reset();
-          item->deadline = previousDeadline;
-          item->generation = previousGeneration;
-          item->armedGeneration.store(previousArmedGeneration,
-                                      std::memory_order_relaxed);
-          item->cancelledGeneration.store(previousCancelledGeneration,
-                                          std::memory_order_relaxed);
-          throw;
-        }
 
         std::lock_guard<pool::engine::Mutex> lock(mu_);
         if (const auto it = previous_.find(key);
@@ -314,7 +294,7 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
         }
         if (error) { reportError(error); JoinValues empty; callback(empty, error); }
         ++item->generation;
-        item->cancelCallback.reset();
+        item->cancelCallbacks.clear();
         itemLock.unlock();
         removeIfSame(key, item);
         return;
@@ -342,7 +322,12 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
     std::atomic<std::uint64_t> armedGeneration{0};
     std::atomic<std::uint64_t> cancelledGeneration{0};
     JoinValueFunction onExpire;
-    std::optional<std::stop_callback<std::function<void()>>> cancelCallback;
+    // The first value came with a context deadline: that context ends the
+    // group. Otherwise only the renewable TTL does, and cancellation of the
+    // request that delivered the value is not an expiry.
+    bool contextBound = false;
+    std::vector<std::unique_ptr<std::stop_callback<std::function<void()>>>>
+        cancelCallbacks;
   };
 
   class OperationGuard final {
@@ -450,16 +435,24 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
                        const Context& ctx, std::uint64_t generation,
                        std::chrono::steady_clock::time_point deadline) {
     std::weak_ptr<Item> weakItem(item);
-    item->cancelCallback.emplace(
-        ctx.stopToken(), [this, key, weakItem, generation]() noexcept {
-          if (const auto locked = weakItem.lock()) {
-            publishMax(locked->cancelledGeneration, generation);
-            if (locked->armedGeneration.load(std::memory_order_acquire) >=
-                generation) {
-              scheduleExpiryNow(key, weakItem, generation);
-            }
+    if (item->contextBound) {
+      const auto onCancel = [this, key, weakItem, generation]() noexcept {
+        if (const auto locked = weakItem.lock()) {
+          publishMax(locked->cancelledGeneration, generation);
+          if (locked->armedGeneration.load(std::memory_order_acquire) >=
+              generation) {
+            scheduleExpiryNow(key, weakItem, generation);
           }
-        });
+        }
+      };
+      const auto subscribe = [&](const std::stop_token& token) {
+        item->cancelCallbacks.push_back(
+            std::make_unique<std::stop_callback<std::function<void()>>>(
+                token, onCancel));
+      };
+      subscribe(ctx.stopToken());
+      for (const auto& token : ctx.externalStopTokens()) subscribe(token);
+    }
 
     {
       std::lock_guard<pool::engine::Mutex> lock(mu_);
@@ -473,11 +466,14 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
       expiryTasks_->CriticalAsyncDetach(
           config_.name + "-join-item-ttl",
           [this, key, weakItem, generation, deadline] {
-            pool::engine::InterruptibleSleepUntil(deadline);
-            if (pool::engine::current_task::ShouldCancel()) {
-              return;
+            std::optional<std::chrono::steady_clock::time_point> next(deadline);
+            while (next) {
+              pool::engine::InterruptibleSleepUntil(*next);
+              if (pool::engine::current_task::ShouldCancel()) {
+                return;
+              }
+              next = expire(key, weakItem, generation);
             }
-            expire(key, weakItem, generation);
           });
     }
     item->armedGeneration.store(generation, std::memory_order_release);
@@ -508,26 +504,33 @@ class KeyedJoinStorage final : public IJoinStorage<K> {
     }
   }
 
-  void expire(const K& key, const std::weak_ptr<Item>& weakItem,
-              std::uint64_t generation) {
+  // Returns the renewed deadline when the group has to wait longer.
+  std::optional<std::chrono::steady_clock::time_point> expire(
+      const K& key, const std::weak_ptr<Item>& weakItem,
+      std::uint64_t generation) {
     const auto item = weakItem.lock();
     if (!item) {
-      return;
+      return std::nullopt;
     }
 
     JoinValueFunction callback;
     {
       std::lock_guard<pool::engine::Mutex> itemLock(item->mu);
       if (item->processed || item->generation != generation) {
-        return;
+        return std::nullopt;
+      }
+      if (!item->contextBound &&
+          *item->deadline > std::chrono::steady_clock::now()) {
+        return item->deadline;
       }
       item->processed = true;
       callback = item->onExpire;
-      item->cancelCallback.reset();
+      item->cancelCallbacks.clear();
     }
 
     bestEffort([&] { deliverExpiry(item, callback); });
     removeIfSame(key, item, true);
+    return std::nullopt;
   }
 
   void rotationLoop() {

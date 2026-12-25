@@ -1,4 +1,5 @@
 #pragma once
+#include <servicelib/datasource/detail/waiting_requests.hpp>
 #include <servicelib/pulsar/lifecycle.hpp>
 #include <servicelib/runtime/datasource.hpp>
 #include <userver/engine/shared_mutex.hpp>
@@ -152,7 +153,7 @@ class Endpoint
     if (error) std::rethrow_exception(error);
   }
   void consumeResult(MessageContext context, Payload<R> payload) {
-    auto result = context.localValue(key_);
+    auto result = pending_.find(context, env_.getLogger(), endpoint_.name);
     if (!result || context.cancelled()) {
       if (context.streamId().empty()) metrics_.missingStreamId();
       else metrics_.lateResult(context.streamId());
@@ -261,10 +262,11 @@ class Endpoint
       context = std::move(context).withStreamId(
           userver::utils::generators::GenerateUuidV7());
     auto result = std::make_shared<Pending>(std::move(begin->state));
-    context = std::move(context).withLocalValue(self->key_, result);
+    const std::string pendingId{context.streamId()};
+    if (self->hasResult_)
+      context = self->pending_.bind(std::move(context), pendingId, result);
     message.bind(context);
     auto at = self->metrics_.requestStart();
-    const std::string pendingId{context.streamId()};
     if (self->hasResult_) self->metrics_.pendingAdd(pendingId);
     std::exception_ptr error;
     try {
@@ -286,7 +288,10 @@ class Endpoint
       result->retired = true;
       result->callbacks.clear();
     }
-    if (self->hasResult_) self->metrics_.pendingRemove(pendingId);
+    if (self->hasResult_) {
+      self->pending_.remove(pendingId, result);
+      self->metrics_.pendingRemove(pendingId);
+    }
     try {
       self->handler_.endRequest(context, self->stream_, error, result->state);
     } catch (...) {
@@ -303,7 +308,7 @@ class Endpoint
   StreamContext stream_;
   bool hasResult_;
   DataSourceEndpointMetrics metrics_;
-  ContextKey<Pending> key_;
+  datasource::detail::WaitingRequests<Pending> pending_;
   std::shared_ptr<Gate> gate_;
   Context owner_;
   std::stop_source inputStop_, requestStop_;
