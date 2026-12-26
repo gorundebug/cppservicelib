@@ -237,6 +237,21 @@ type `servicelib::Payload<T>`. The collector interface lives in
 `servicelib/runtime/common.hpp`. The userver runtime waits cooperatively; use
 its existing task context, deadlines and cancellation conventions.
 
+In the maker, declare the call next to the place that passes the handle to the
+function. Use the environment that the maker received; it already knows the
+calling stream, also for the maker of an endpoint function:
+
+```cpp
+auto lookup = getLookupSubStream();
+environment.registerSubStreamCall(*lookup);
+```
+
+The service does not start when a call is registered on the service environment,
+twice, for a SubStream outside the graph, or as part of a cycle. Registration
+after the graph was built throws. The status graph lists the registered calls in
+`substreamCalls`. An unregistered call still works; it is only missing from
+these checks.
+
 The entry's `valueType` is the argument type; its `source` points to the reachable
 result producer and determines R. One body consumer is required; use Split for
 branching. No endpoint, separate result/error operator or message ID is needed.

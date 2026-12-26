@@ -23,6 +23,7 @@
 #include <userver/formats/json/value_builder.hpp>
 
 #include <servicelib/runtime/config/config.hpp>
+#include <servicelib/runtime/substream_calls.hpp>
 #include <servicelib/runtime/topology.hpp>
 
 namespace servicelib::status {
@@ -617,7 +618,8 @@ inline void AppendCallSemanticsYaml(
   }
 }
 
-inline std::string MakeGraphYaml(const config::RuntimeConfig& runtime) {
+inline std::string MakeGraphYaml(const config::RuntimeConfig& runtime,
+                                 const std::vector<SubStreamCall>& calls = {}) {
   const auto& config = runtime.GetConfig();
   std::ostringstream out;
   out << "services:\n";
@@ -654,6 +656,12 @@ inline std::string MakeGraphYaml(const config::RuntimeConfig& runtime) {
       }
       out << "]\n";
     }
+  }
+  // Calls registered by function makers, as IDs of the streams.
+  if (!calls.empty()) out << "substreamCalls:\n";
+  for (const auto& call : calls) {
+    out << "  - caller: " << call.caller.id << "\n"
+        << "    entry: " << call.entry.id << "\n";
   }
   // Export only Query endpoints reachable from the graph. The explicit field
   // list deliberately excludes DSNs and arbitrary application properties.

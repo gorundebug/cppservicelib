@@ -12,6 +12,7 @@
 
 #include <servicelib/runtime/context.hpp>
 #include <servicelib/runtime/payload.hpp>
+#include <servicelib/runtime/substream_calls.hpp>
 
 namespace servicelib {
 
@@ -68,6 +69,12 @@ class ISubStream {
   virtual void consume(MessageContext context, Payload<T> value,
                        std::shared_ptr<SubStreamCollector<R>> collector) = 0;
 };
+
+// A callable SubStream that knows its configuration. The accessors of a
+// generated service return it before the graph is built. Business functions
+// need only ISubStream.
+template <typename T, typename R>
+class ISubStreamHandle : public ISubStream<T, R>, public ISubStreamEntry {};
 
 inline constexpr std::string_view kStreamIdHeader = "x-stream-id";
 
