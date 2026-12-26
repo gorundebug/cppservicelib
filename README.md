@@ -249,8 +249,8 @@ environment.registerSubStreamCall(*lookup);
 The service does not start when a call is registered on the service environment,
 twice, for a SubStream outside the graph, or as part of a cycle. Registration
 after the graph was built throws. The status graph lists the registered calls in
-`substreamCalls`. An unregistered call still works; it is only missing from
-these checks.
+`idCalls` of the calling stream, or of the endpoint when the function belongs to
+one. An unregistered call still works; it is only missing from these checks.
 
 The entry's `valueType` is the argument type; its `source` points to the reachable
 result producer and determines R. One body consumer is required; use Split for
