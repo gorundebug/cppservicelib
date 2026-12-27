@@ -302,10 +302,9 @@ original error. After `TransactionConflictError` the call can be repeated; after
 Statement is the cause of `TransactionAbortedError`. The SDK repeats nothing by
 itself. A call inside another transaction of the same connector joins it.
 
-The userver client sets two limits. It always names an isolation level, so without
+The userver client always names an isolation level, so without
 one in the model the transaction is Read Committed, whatever the default of the
-database is. It also does not notice at BEGIN that a pooled connection has died: the
-first operation fails, and the call throws `TransactionAbortedError`.
+database is. A pooled connection that has died is replaced before the body starts.
 
 `make test-postgresql` checks all this on a disposable PostgreSQL.
 
