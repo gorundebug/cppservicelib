@@ -19,6 +19,7 @@
 #include <userver/storages/postgres/exceptions.hpp>
 #include <userver/storages/postgres/result_set.hpp>
 #include <userver/storages/postgres/sql_state.hpp>
+#include <userver/engine/sleep.hpp>
 #include <userver/storages/postgres/transaction.hpp>
 
 namespace servicelib::dataquery::postgres {
@@ -60,6 +61,58 @@ inline bool isConnectionLost(std::optional<pg::SqlState> state) {
       return true;
     default:
       return pg::GetSqlStateClass(*state) == pg::SqlStateClass::kConnectionException;
+  }
+}
+
+// The scope of a transaction and the task of a Query bound the work by
+// themselves. Without these limits the client would apply its own default of
+// less than a second, also to COMMIT.
+inline pg::CommandControl limits(std::chrono::milliseconds operationTimeout) {
+  const std::chrono::milliseconds limit =
+      operationTimeout > std::chrono::milliseconds::zero()
+          ? std::max<std::chrono::milliseconds>(operationTimeout,
+                                                dataquery::detail::kTransactionEndTimeout)
+          : std::chrono::milliseconds{std::chrono::hours{24}};
+  // The client warns about equal limits.
+  return {limit + std::chrono::seconds{1}, limit};
+}
+
+// Begins on a connection that answers. The client sends BEGIN without waiting
+// for the answer, so a connection that died in the pool would fail the first
+// operation of the application. SELECT 1 finds it while nothing has run yet.
+//
+// After connection errors the pool limits new connections and forgets a waiting
+// caller, so a long wait consists of several attempts.
+inline pg::Transaction beginAlive(pg::Cluster& cluster, const pg::TransactionOptions& options,
+                                  std::chrono::milliseconds operationTimeout) {
+  using Clock = std::chrono::steady_clock;
+  constexpr auto kAttempt = dataquery::detail::kTransactionEndTimeout;
+  const auto started = Clock::now();
+  for (std::chrono::milliseconds pause{0};; ++pause) {
+    const auto attempt = Clock::now();
+    std::optional<pg::Transaction> transaction;
+    bool begun = false;
+    try {
+      dataquery::detail::runRequestTask(MessageContext{}, [&] {
+        // A read-only transaction would otherwise prefer a replica.
+        auto candidate =
+            cluster.Begin(pg::ClusterHostType::kMaster, options, limits(operationTimeout));
+        begun = true;
+        candidate.Execute("SELECT 1");
+        transaction.emplace(std::move(candidate));
+      }, kAttempt);
+      return std::move(*transaction);
+    } catch (const std::exception& error) {
+      const auto now = Clock::now();
+      const bool waited = now - attempt >= kAttempt;
+      const bool dead = begun && isConnectionLost(sqlState(error)) && now - started < kAttempt;
+      const bool expired = operationTimeout > std::chrono::milliseconds::zero() &&
+                           now - started >= operationTimeout;
+      if ((!waited && !dead) || expired || userver::engine::current_task::ShouldCancel()) throw;
+    }
+    // Each attempt removes a dead connection. The pause grows in case the server
+    // accepts connections and drops them.
+    userver::engine::InterruptibleSleepFor(pause);
   }
 }
 
@@ -164,35 +217,11 @@ class TransactionStore final {
           "isolation level is stricter than that of the enclosing transaction");
   }
 
-  // The client does not notice at BEGIN that a pooled connection has died: the
-  // first operation then fails, and the transaction is aborted.
-  //
-  // After connection errors the pool limits new connections and forgets a waiting
-  // caller, so a long wait consists of several attempts.
   [[nodiscard]] std::unique_ptr<NativeTransaction> begin(const std::string& transaction,
                                                          const Options& options) {
-    using Clock = std::chrono::steady_clock;
-    constexpr auto kAttempt = dataquery::detail::kTransactionEndTimeout;
-    const auto started = Clock::now();
-    for (;;) {
-      const auto attempt = Clock::now();
-      try {
-        std::unique_ptr<NativeTransaction> native;
-        dataquery::detail::runRequestTask(MessageContext{}, [&] {
-          native = std::make_unique<PostgreSQLTransaction>(
-              transaction,
-              // A read-only transaction would otherwise prefer a replica.
-              cluster_->Begin(pg::ClusterHostType::kMaster, nativeOptions(options), limits()),
-              operationTimeout_);
-        }, kAttempt);
-        return native;
-      } catch (const std::exception&) {
-        const bool waited = Clock::now() - attempt >= kAttempt;
-        const bool expired = operationTimeout_ > std::chrono::milliseconds::zero() &&
-                             Clock::now() - started >= operationTimeout_;
-        if (!waited || expired || userver::engine::current_task::ShouldCancel()) throw;
-      }
-    }
+    return std::make_unique<PostgreSQLTransaction>(
+        transaction, beginAlive(*cluster_, nativeOptions(options), operationTimeout_),
+        operationTimeout_);
   }
 
  private:
@@ -210,18 +239,6 @@ class TransactionStore final {
     }
     return {level, options.readOnly ? pg::TransactionOptions::kReadOnly
                                     : pg::TransactionOptions::kReadWrite};
-  }
-
-  // The scope bounds operations and the end by itself. Without these limits the
-  // client would apply its own default of less than a second, also to COMMIT.
-  [[nodiscard]] pg::CommandControl limits() const {
-    const std::chrono::milliseconds limit =
-        operationTimeout_ > std::chrono::milliseconds::zero()
-            ? std::max<std::chrono::milliseconds>(operationTimeout_,
-                                                  dataquery::detail::kTransactionEndTimeout)
-            : std::chrono::milliseconds{std::chrono::hours{24}};
-    // The client warns about equal limits.
-    return {limit + std::chrono::seconds{1}, limit};
   }
 
   pg::ClusterPtr cluster_;

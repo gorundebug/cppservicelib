@@ -36,6 +36,14 @@ class Rollback final {
   bool committed_{false};
 };
 
+// The task of the request ends at its deadline or operation timeout and cancels
+// the statement, so the client applies no shorter limit of its own.
+inline userver::storages::postgres::Transaction begin(
+    userver::storages::postgres::Cluster& cluster) {
+  return beginAlive(cluster, userver::storages::postgres::Transaction::RW,
+                    std::chrono::milliseconds::zero());
+}
+
 inline void requirePortals() {
   if (!userver::storages::postgres::Portal::IsSupportedByDriver()) {
     throw std::invalid_argument("Query Rows requires native userver PostgreSQL portal support");
@@ -108,7 +116,7 @@ class Rows final {
     auto query = handler.buildQuery(context, sc, state, input);
     // Rows describes the result shape, not whether the SQL mutates data:
     // DML RETURNING uses the same bounded portal path as SELECT.
-    auto transaction = cluster_->Begin(userver::storages::postgres::Transaction::RW);
+    auto transaction = detail::begin(*cluster_);
     detail::Rollback rollback(transaction);
     detail::fetchRows(transaction, fetchSize_, context, sc, state, query, handler);
     detail::checkContext(context);
@@ -147,7 +155,7 @@ class Execute final {
     detail::checkContext(context);
     auto query = handler.buildQuery(context, sc, state, input);
     auto result = [&] {
-      auto transaction = cluster_->Begin(userver::storages::postgres::Transaction::RW);
+      auto transaction = detail::begin(*cluster_);
       detail::Rollback rollback(transaction);
       auto result = query(transaction);
       detail::checkContext(context);

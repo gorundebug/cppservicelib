@@ -64,7 +64,12 @@ private queue is created. Native cancellation acceptance tests are still pending
 Generated endpoints pass `operationTimeoutMs` to the common Query lifecycle.
 This bounds the joined operation task, including all cursor fetches and mapping,
 without resetting the clock for each batch or extending the caller's deadline.
-Native PostgreSQL command timeouts can impose a tighter bound.
+The default command control of the native client does not shorten it.
+
+The adapter checks the connection with `SELECT 1` right after BEGIN, because the
+native client sends BEGIN without waiting for an answer. A connection that died in
+the pool is replaced before anything of the application runs; the statement of the
+application is never sent twice.
 
 The profile does not expose `connectTimeoutMs`: native userver derives connection
 establishment timeout from default command control with a two-second minimum.

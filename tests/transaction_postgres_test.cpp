@@ -272,6 +272,51 @@ UTEST(TransactionPostgres, QueriesOfTheSameConnectorJoin) {
   database.checkClean();
 }
 
+UTEST(QueryPostgres, ReplacesConnectionsThatDiedInThePool) {
+  constexpr std::size_t kSize = 3;
+  Database database({{.name = "Save"}}, kSize);
+  auto write =
+      database.graph.query(Sql(kInsert), dataquery::postgres::Execute(database.cluster));
+  auto rows = database.graph.query(SqlRows("SELECT value FROM items ORDER BY value"),
+                                   dataquery::postgres::Rows(database.cluster, 32));
+  Values pids;
+  {
+    std::vector<pg::Transaction> open;
+    for (std::size_t index = 0; index < kSize; ++index) {
+      open.push_back(database.cluster->Begin({}, kAdmin));
+      pids.push_back(open.back().Execute("SELECT pg_backend_pid()").AsSingleRow<int>());
+    }
+    for (auto& transaction : open) transaction.Rollback();
+  }
+  for (const auto pid : pids) database.terminate(pid);
+  const auto started = std::chrono::steady_clock::now();
+  write->run({}, 1);
+  for (std::size_t index = 0; index < kSize; ++index) rows->run({}, 0);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+  EXPECT_TRUE(write->errors().empty());
+  EXPECT_TRUE(rows->errors().empty());
+  EXPECT_EQ(rows->values(), (Values{1, 1, 1}));
+  EXPECT_EQ(database.items(), Values{1});
+}
+
+// The default limits of the native pool are two seconds and 500 ms.
+UTEST(QueryPostgres, OnlyTheOperationTimeoutLimitsAStatement) {
+  Database database;
+  auto slow = database.graph.query(Sql("SELECT pg_sleep(3)"),
+                                   dataquery::postgres::Execute(database.cluster));
+  auto rows = database.graph.query(SqlRows("SELECT 1 FROM pg_sleep(3)"),
+                                   dataquery::postgres::Rows(database.cluster, 32));
+  slow->run({}, 0);
+  rows->run({}, 0);
+  EXPECT_TRUE(slow->errors().empty());
+  EXPECT_EQ(rows->values(), Values{1});
+  const auto started = std::chrono::steady_clock::now();
+  slow->run(within({}, 300ms), 0);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+  EXPECT_EQ(slow->errors().size(), 1);
+  database.checkClean();
+}
+
 UTEST(TransactionPostgres, NestedCalls) {
   for (const auto decision : {kCommit, kRollback}) {
     Database database({{.name = "Inner"},
@@ -422,9 +467,7 @@ UTEST(TransactionPostgres, ConnectionLostInTheBodyAndStaleInThePool) {
   database.admin("DELETE FROM items");
   // The idle connection dies in the pool; nothing has run on it.
   database.terminate(pid->values().back());
-  // The native client notices it only at the first operation.
-  EXPECT_EQ(kind(call(save, kCommit)), "aborted");
-  EXPECT_EQ(database.items(), Values{});
+  // The check after BEGIN notices it and takes another one.
   EXPECT_FALSE(call(save, kCommit));
   EXPECT_EQ(database.items(), Values{1});
   database.checkClean();
