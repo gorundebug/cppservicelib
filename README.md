@@ -97,6 +97,8 @@ HTTP transport to conceal these limitations.
 | `Join` / `MultiJoin` | Combine keyed streams |
 | `Merge` / `Split` | Merge or fan out stream branches |
 | `Case` / `When` | Route values conditionally |
+| `Transaction` | Run a callable graph inside a transaction of its endpoint |
+| `Statement` | Run one operation on the connection of that transaction |
 | `Delay` | Deliver later or immediately on cancellation |
 | `CycleLink` | Feed values back into the graph |
 
@@ -181,6 +183,8 @@ Tests require userver core, gRPC, Kafka, and utest targets. The reproducible Doc
 USERVER_SOURCE_CONTEXT=../userver ./scripts/test.sh
 ```
 
+`make test-postgresql` builds the PostgreSQL adapter and tests it on a disposable server.
+
 Set `SERVICELIB_BUILD_BENCHMARKS=ON` to build the task-pool benchmark.
 
 ---
@@ -264,6 +268,46 @@ Runtime failures are reported through the runtime exception conventions;
 business failures remain result values or graph error branches. Shared Join
 keys and worker-pool semantics are unchanged. Avoid exhausting a pool while
 waiting for work that needs that pool. Temporal is not supported by C++/userver.
+
+## Transaction
+
+`servicelib::ITransaction<T, R>` is called like a SubStream, but its body runs
+inside a transaction of its endpoint. Every Statement below it, and every Query of
+the same connector, uses the connection of that transaction; the graph does not
+pass it around. The collector decides how the call ends:
+
+```cpp
+#include <servicelib/runtime/transaction.hpp>
+
+using servicelib::TransactionDecision;
+save->consume(context, order, std::make_shared<servicelib::TransactionCollectorFunc<Saved>>(
+    [](servicelib::MessageContext, const Saved& saved) {
+      return saved.failed ? TransactionDecision::kRollback : TransactionDecision::kCommit;
+    }));
+```
+
+The commit is executed after the collector and before `consume` returns, so
+reply to a client after `consume`. `kRollback` is a decision, not an error.
+`kContinue` waits for the next result; if the context ends without a decision, the
+transaction is rolled back and `consume` throws `OperationCancelledError`. Lead a
+failed Statement through its error output to the result, otherwise nothing decides.
+
+Always pass the context that a function received: it carries the transaction. A
+deadline for one call is the context returned by `beginRequest` of the endpoint
+function; `operationTimeoutMs` of the connector limits each operation.
+
+Failures of the transaction itself derive from `TransactionError`; `cause()` is the
+original error. After `TransactionConflictError` the call can be repeated; after
+`TransactionOutcomeUnknownError` check the data first. A conflict found by a
+Statement is the cause of `TransactionAbortedError`. The SDK repeats nothing by
+itself. A call inside another transaction of the same connector joins it.
+
+The userver client sets two limits. It always names an isolation level, so without
+one in the model the transaction is Read Committed, whatever the default of the
+database is. It also does not notice at BEGIN that a pooled connection has died: the
+first operation fails, and the call throws `TransactionAbortedError`.
+
+`make test-postgresql` checks all this on a disposable PostgreSQL.
 
 ### Generated executable shutdown deadline
 

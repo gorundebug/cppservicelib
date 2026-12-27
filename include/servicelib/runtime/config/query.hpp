@@ -1,11 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <servicelib/api/serviceapi.hpp>
 #include <servicelib/api/serviceapi_parse.hpp>
 #include <servicelib/runtime/config/config_parse_common.hpp>
+#include <userver/formats/parse/common_containers.hpp>
+#include <userver/utils/trivial_map.hpp>
 
 namespace servicelib::config {
 
@@ -73,6 +76,21 @@ struct S3UserverDataConnectorConfig {
   }
 };
 
+// Ordered from the weakest guarantee to the strictest.
+enum class TransactionIsolationLevel { kReadCommitted, kRepeatableRead, kSerializable };
+
+constexpr userver::utils::TrivialBiMap kTransactionIsolationLevelMap = [](auto selector) {
+  return selector()
+      .Case("ReadCommitted", TransactionIsolationLevel::kReadCommitted)
+      .Case("RepeatableRead", TransactionIsolationLevel::kRepeatableRead)
+      .Case("Serializable", TransactionIsolationLevel::kSerializable);
+};
+
+inline TransactionIsolationLevel Parse(const userver::formats::yaml::Value& value,
+    userver::formats::parse::To<TransactionIsolationLevel>) {
+  return userver::utils::ParseFromValueString(value, kTransactionIsolationLevelMap);
+}
+
 struct QueryEndpointConfig {
   int id{};
   std::string name;
@@ -84,6 +102,9 @@ struct QueryEndpointConfig {
   std::string sqlFile;
   std::uint32_t fetchSize{256};
   std::string bucket;
+  // Options of the Transaction operation. Without a level the store chooses it.
+  std::optional<TransactionIsolationLevel> isolationLevel;
+  bool readOnly{};
   std::string functionName;
   std::string functionPackage;
   bool publicFunction{};
@@ -95,8 +116,8 @@ struct QueryEndpointConfig {
   const PropertiesReader& Properties() const { return properties; }
   void Validate() const {
     if (type == api::DataConnectorType::kPostgreSQLUserver) {
-      if (queryOperation != "Rows" && queryOperation != "Execute")
-        throw std::invalid_argument("PostgreSQL Query requires Rows or Execute");
+      if (queryOperation != "Rows" && queryOperation != "Execute" && queryOperation != "Transaction")
+        throw std::invalid_argument("PostgreSQL Query requires Rows, Execute or Transaction");
     } else if (type == api::DataConnectorType::kS3Userver) {
       if (queryOperation != "GetObject" && queryOperation != "HeadObject" &&
           queryOperation != "ListObjects" && queryOperation != "PutObject" &&
@@ -110,6 +131,8 @@ struct QueryEndpointConfig {
       throw std::invalid_argument("Unsupported userver Query connector type");
     }
     if (!fetchSize) throw std::invalid_argument("Query fetchSize must be positive");
+    if (queryOperation != "Transaction" && (isolationLevel || readOnly))
+      throw std::invalid_argument("isolationLevel and readOnly require the Transaction operation");
   }
 };
 
@@ -165,9 +188,12 @@ inline QueryEndpointConfig Parse(const userver::formats::yaml::Value& value,
   result.sqlFile = value["sqlFile"].As<std::string>("");
   result.fetchSize = value["fetchSize"].As<std::uint32_t>(result.fetchSize);
   result.bucket = value["bucket"].As<std::string>("");
+  result.isolationLevel = value["isolationLevel"].As<std::optional<TransactionIsolationLevel>>();
+  result.readOnly = value["readOnly"].As<bool>(false);
   detail::ParseFunctionFields(value, result);
   detail::ParseRemainingProperties(value, {"id", "name", "type", "idDataConnector",
       "enabled", "tracingEnabled", "queryOperation", "sqlFile", "fetchSize", "bucket",
+      "isolationLevel", "readOnly",
       "functionName", "functionPackage", "publicFunction", "functionDescription",
       "functionInitializerGroup", "functionModule"}, result.properties);
   // Parsing also serves partial configuration overlays; RuntimeConfig validates

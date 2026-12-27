@@ -1,0 +1,247 @@
+// Transactions of one userver PostgreSQL cluster.
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <typeinfo>
+#include <utility>
+
+#include <servicelib/dataquery/transaction.hpp>
+#include <servicelib/runtime/config/query.hpp>
+#include <userver/storages/postgres/cluster.hpp>
+#include <userver/storages/postgres/cluster_types.hpp>
+#include <userver/storages/postgres/exceptions.hpp>
+#include <userver/storages/postgres/result_set.hpp>
+#include <userver/storages/postgres/sql_state.hpp>
+#include <userver/storages/postgres/transaction.hpp>
+
+namespace servicelib::dataquery::postgres {
+
+// Read from the endpoint for every call; beginRequest may change them.
+struct TransactionOptions final {
+  // The native client always names a level: without one it is Read Committed,
+  // also when the database has another default.
+  std::optional<config::TransactionIsolationLevel> isolationLevel;
+  bool readOnly{};
+};
+
+namespace detail {
+namespace pg = userver::storages::postgres;
+
+// The answer of the server; none when it gave no answer.
+inline std::optional<pg::SqlState> sqlState(const std::exception& error) {
+  if (const auto* server = dynamic_cast<const pg::ServerRuntimeError*>(&error))
+    return server->GetSqlState();
+  if (const auto* server = dynamic_cast<const pg::ServerLogicError*>(&error))
+    return server->GetSqlState();
+  if (const auto* server = dynamic_cast<const pg::ServerConnectionError*>(&error))
+    return server->GetSqlState();
+  return std::nullopt;
+}
+
+inline bool isConflict(std::optional<pg::SqlState> state) {
+  return state == pg::SqlState::kSerializationFailure || state == pg::SqlState::kDeadlockDetected;
+}
+
+// No answer, a connection failure or a server that is shutting down.
+inline bool isConnectionLost(std::optional<pg::SqlState> state) {
+  if (!state) return true;
+  switch (*state) {
+    case pg::SqlState::kAdminShutdown:
+    case pg::SqlState::kCrashShutdown:
+    case pg::SqlState::kCannotConnectNow:
+    case pg::SqlState::kDatabaseDropped:
+      return true;
+    default:
+      return pg::GetSqlStateClass(*state) == pg::SqlStateClass::kConnectionException;
+  }
+}
+
+class PostgreSQLTransaction final : public NativeTransaction {
+ public:
+  PostgreSQLTransaction(std::string name, pg::Transaction transaction,
+                        std::chrono::milliseconds operationTimeout)
+      : name_(std::move(name)),
+        transaction_(std::move(transaction)),
+        operationTimeout_(operationTimeout) {}
+
+  [[nodiscard]] pg::Transaction& native() noexcept { return transaction_; }
+
+  [[nodiscard]] std::chrono::milliseconds operationTimeout() const noexcept override {
+    return operationTimeout_;
+  }
+
+  // The native pool never reuses a connection with an unread answer: it cancels
+  // the statement and rolls back, or closes the connection.
+  void commit() override {
+    try {
+      transaction_.Commit();
+    } catch (const pg::NotInTransaction&) {
+      throw TransactionOutcomeUnknownError(
+          name_, std::make_exception_ptr(std::runtime_error(
+                     "an operation ended the transaction with its own SQL")));
+    } catch (const std::exception& error) {
+      const auto cause = std::current_exception();
+      const auto state = sqlState(error);
+      if (isAlreadyFailed(error)) throw TransactionAbortedError(name_, cause);
+      if (isConflict(state)) throw TransactionConflictError(name_, cause);
+      // 40003: the server itself does not know the completion.
+      if (isConnectionLost(state) || state == pg::SqlState::kStatementCompletionUnknown)
+        throw TransactionOutcomeUnknownError(name_, cause);
+      throw TransactionCommitError(name_, cause);
+    }
+  }
+
+  void rollback() override { transaction_.Rollback(); }
+
+  OperationError operationError(std::exception_ptr cause) override {
+    try {
+      std::rethrow_exception(cause);
+    } catch (const std::exception& error) {
+      if (isConflict(sqlState(error)))
+        cause = std::make_exception_ptr(TransactionConflictError(name_, cause));
+    }
+    // The server refuses this in a failed transaction, the client while an
+    // interrupted statement is running.
+    try {
+      dataquery::detail::runRequestTask(
+          MessageContext{}, [&] { transaction_.Execute("SELECT 1"); },
+          dataquery::detail::kTransactionEndTimeout);
+      return {std::move(cause), true};
+    } catch (const std::exception&) {
+      return {std::move(cause), false};
+    }
+  }
+
+ private:
+  // The client rolls back instead of a COMMIT that the server would turn into a
+  // silent ROLLBACK. It has no separate type for this; an unrecognized text is
+  // reported as an unknown outcome.
+  static bool isAlreadyFailed(const std::exception& error) {
+    return typeid(error) == typeid(pg::RuntimeError) &&
+           std::string_view(error.what()).find("already failed") != std::string_view::npos;
+  }
+
+  std::string name_;
+  pg::Transaction transaction_;
+  std::chrono::milliseconds operationTimeout_;
+};
+
+inline pg::Transaction& connection(NativeTransaction& native) {
+  auto* transaction = dynamic_cast<PostgreSQLTransaction*>(&native);
+  if (!transaction)
+    throw std::logic_error("the operation does not belong to the store of the transaction");
+  return transaction->native();
+}
+
+class TransactionStore final {
+ public:
+  using Options = TransactionOptions;
+
+  TransactionStore(pg::ClusterPtr cluster, std::chrono::milliseconds operationTimeout)
+      : cluster_(std::move(cluster)), operationTimeout_(operationTimeout) {
+    if (!cluster_) throw std::invalid_argument("Transaction PostgreSQL cluster is missing");
+    if (operationTimeout_ < std::chrono::milliseconds::zero())
+      throw std::invalid_argument("Transaction operation timeout cannot be negative");
+  }
+
+  [[nodiscard]] const void* identity() const noexcept { return cluster_.get(); }
+
+  [[nodiscard]] Options options(const config::QueryEndpointConfig& config) const {
+    return {config.isolationLevel, config.readOnly};
+  }
+
+  void checkJoin(const Options& outer, const Options& inner) const {
+    const auto current = outer.isolationLevel.value_or(config::TransactionIsolationLevel::kReadCommitted);
+    if (inner.isolationLevel && *inner.isolationLevel > current)
+      throw std::invalid_argument(
+          "isolation level is stricter than that of the enclosing transaction");
+  }
+
+  // The client does not notice at BEGIN that a pooled connection has died: the
+  // first operation then fails, and the transaction is aborted.
+  //
+  // After connection errors the pool limits new connections and forgets a waiting
+  // caller, so a long wait consists of several attempts.
+  [[nodiscard]] std::unique_ptr<NativeTransaction> begin(const std::string& transaction,
+                                                         const Options& options) {
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kAttempt = dataquery::detail::kTransactionEndTimeout;
+    const auto started = Clock::now();
+    for (;;) {
+      const auto attempt = Clock::now();
+      try {
+        std::unique_ptr<NativeTransaction> native;
+        dataquery::detail::runRequestTask(MessageContext{}, [&] {
+          native = std::make_unique<PostgreSQLTransaction>(
+              transaction,
+              // A read-only transaction would otherwise prefer a replica.
+              cluster_->Begin(pg::ClusterHostType::kMaster, nativeOptions(options), limits()),
+              operationTimeout_);
+        }, kAttempt);
+        return native;
+      } catch (const std::exception&) {
+        const bool waited = Clock::now() - attempt >= kAttempt;
+        const bool expired = operationTimeout_ > std::chrono::milliseconds::zero() &&
+                             Clock::now() - started >= operationTimeout_;
+        if (!waited || expired || userver::engine::current_task::ShouldCancel()) throw;
+      }
+    }
+  }
+
+ private:
+  static pg::TransactionOptions nativeOptions(const Options& options) {
+    auto level = pg::IsolationLevel::kReadCommitted;
+    switch (options.isolationLevel.value_or(config::TransactionIsolationLevel::kReadCommitted)) {
+      case config::TransactionIsolationLevel::kReadCommitted:
+        break;
+      case config::TransactionIsolationLevel::kRepeatableRead:
+        level = pg::IsolationLevel::kRepeatableRead;
+        break;
+      case config::TransactionIsolationLevel::kSerializable:
+        level = pg::IsolationLevel::kSerializable;
+        break;
+    }
+    return {level, options.readOnly ? pg::TransactionOptions::kReadOnly
+                                    : pg::TransactionOptions::kReadWrite};
+  }
+
+  // The scope bounds operations and the end by itself. Without these limits the
+  // client would apply its own default of less than a second, also to COMMIT.
+  [[nodiscard]] pg::CommandControl limits() const {
+    const std::chrono::milliseconds limit =
+        operationTimeout_ > std::chrono::milliseconds::zero()
+            ? std::max<std::chrono::milliseconds>(operationTimeout_,
+                                                  dataquery::detail::kTransactionEndTimeout)
+            : std::chrono::milliseconds{std::chrono::hours{24}};
+    // The client warns about equal limits.
+    return {limit + std::chrono::seconds{1}, limit};
+  }
+
+  pg::ClusterPtr cluster_;
+  std::chrono::milliseconds operationTimeout_;
+};
+
+}  // namespace detail
+
+// Binds a Transaction to the pool of its connector. The operation timeout
+// applies to each operation, not to the whole call; return a context with a
+// deadline from beginRequest for that.
+template <typename T, typename Handler>
+void makeTransactionEndpoint(ITransactionStream<T>& stream,
+                             userver::storages::postgres::ClusterPtr cluster, Handler&& handler,
+                             std::chrono::milliseconds operationTimeout =
+                                 std::chrono::milliseconds::zero()) {
+  stream.setTransactionEndpoint(
+      std::make_shared<TransactionEndpoint<T, Handler, detail::TransactionStore>>(
+          stream, std::forward<Handler>(handler),
+          detail::TransactionStore(std::move(cluster), operationTimeout)));
+}
+
+}  // namespace servicelib::dataquery::postgres

@@ -1,0 +1,26 @@
+# Adds a disposable database to docker-compose.cmake.yml: make test-postgresql.
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-${DEPENDENCY_DOCKER_REGISTRY:-docker.io}/library/postgres:16.4-bookworm}
+    environment:
+      POSTGRES_PASSWORD: test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 60
+  test:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CPPSERVICELIB_ENABLE_POSTGRESQL: "True"
+      CMAKE_CONFIGURE_EXTRA_ARGS: -DSERVICELIB_ENABLE_POSTGRESQL=ON
+      SA_QUERY_DISPOSABLE: "1"
+      POSTGRES_TEST_DSN: postgresql://postgres:test@postgres:5432/postgres
+    volumes:
+      - cppservicelib-postgresql-build:/workspace/build
+
+volumes:
+  cppservicelib-postgresql-build:

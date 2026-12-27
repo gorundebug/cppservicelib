@@ -162,6 +162,8 @@ if(SERVICELIB_BUILD_TESTS)
       tests/query_request_task_test.cpp)
   servicelib_add_test(servicelib_query_metrics_test
       tests/query_metrics_test.cpp)
+  servicelib_add_test(servicelib_transaction_test
+      tests/transaction_test.cpp)
   servicelib_add_test(servicelib_query_config_test
       tests/query_config_test.cpp)
   servicelib_add_test(servicelib_query_status_test
@@ -175,6 +177,9 @@ if(SERVICELIB_BUILD_TESTS)
   if(SERVICELIB_ENABLE_POSTGRESQL)
     add_library(servicelib_query_postgres_compile OBJECT tests/query_postgres_compile.cpp)
     target_link_libraries(servicelib_query_postgres_compile PRIVATE servicelib::postgresql)
+    # Needs a disposable server; run it with make test-postgresql.
+    servicelib_add_test(servicelib_transaction_postgres_test
+        tests/transaction_postgres_test.cpp servicelib::postgresql userver::postgresql-utest)
   endif()
   servicelib_add_test(servicelib_serde_test
       tests/serde_test.cpp)
