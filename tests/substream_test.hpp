@@ -370,3 +370,77 @@ TEST(Operators, DirectAsyncMetadataKeepsNestedCallsInline) {
     EXPECT_EQ(direct.statistics().count(), 2);
   }
 }
+
+namespace {
+struct GroupResults {
+  servicelib::CallResult<int> first;
+  servicelib::CallResult<int> second;
+};
+
+struct GroupFunction {
+  bool stopEarly{};
+  GroupResults outcome;
+  bool done(servicelib::MessageContext, const int&, const GroupResults& results) const {
+    return stopEarly && results.first.ok();
+  }
+  template <typename Output>
+  void results(servicelib::MessageContext context, const int& value,
+               const GroupResults& results, Output&& out) {
+    EXPECT_FALSE(context.deadline());
+    outcome = results;
+    out.out(context, value);
+  }
+};
+
+struct GroupHandle final : servicelib::ISubStreamHandle<int, int> {
+  std::shared_ptr<TestSubStream> target;
+  servicelib::config::SubStreamConfig config;
+  explicit GroupHandle(std::shared_ptr<TestSubStream> entry) : target(std::move(entry)) {
+    config.id = static_cast<int>(target->getConfigId());
+    config.name = target->getName();
+  }
+  const servicelib::config::SubStreamConfig& getConfig() const override { return config; }
+  void consume(servicelib::MessageContext context, servicelib::Payload<int> value,
+               std::shared_ptr<servicelib::SubStreamCollector<int>> collector) override {
+    target->consume(std::move(context), std::move(value), std::move(collector));
+  }
+};
+}  // namespace
+
+UTEST(CallGroup, SequentialParallelResultsAndEarlyStop) {
+  auto& app = operatorApp();
+  const auto echo = [](auto context, auto&, int value, auto&& out) {
+    out.out(context, value);
+    out.out(context, -1);
+  };
+  for (int iteration = 0; iteration < 3; ++iteration) {
+    const int base = 900 + 10 * iteration;
+    const bool stop = iteration == 1;
+    const bool parallel = iteration == 2;
+    std::shared_ptr<servicelib::ISubStreamHandle<int, int>> a = std::make_shared<GroupHandle>(subStreamForTest(base, echo));
+    std::shared_ptr<servicelib::ISubStreamHandle<int, int>> b = std::make_shared<GroupHandle>(subStreamForTest(base + 2, echo));
+    servicelib::config::SubStreamConfig entryConfig;
+    entryConfig.id = base + 4; entryConfig.name = "group-entry";
+    auto entry = servicelib::makeSubStream<int, int, OperatorApp::TStreamExecutionEnvironment>(entryConfig, app);
+    servicelib::config::CallGroupStreamConfig cfg;
+    cfg.id = base + 5; cfg.name = "group"; cfg.callMode = parallel ? "Parallel" : "Sequential"; cfg.timeout = 1000; cfg.stopEarly = stop;
+    GroupFunction function{stop, {}};
+    auto& group = entry->callGroup(cfg, servicelib::StreamType<int>{}, std::ref(function), std::vector{
+      servicelib::makeGroupCall<int, GroupResults>(a, [](auto, const int& value) { return value; }, &GroupResults::first),
+      parallel ? servicelib::makeGroupCall<int, GroupResults>(b, [](auto, const int& value) { return value + 1; }, &GroupResults::second)
+               : servicelib::makeOrderedGroupCall<int, GroupResults>(b, [](auto, const int& value, const GroupResults& done) { return value + *done.first.value; }, &GroupResults::second)
+    });
+    entry->setSource(group);
+    entry->consume({}, servicelib::Payload<int>::make(5), subStreamCollector([](auto, int value) { EXPECT_EQ(value, 5); return true; }));
+    ASSERT_TRUE(function.outcome.first.ok());
+    EXPECT_EQ(function.outcome.first.value, 5);
+    if (stop) {
+      ASSERT_TRUE(function.outcome.second.err);
+      try { std::rethrow_exception(function.outcome.second.err); }
+      catch (const servicelib::CallError& error) { EXPECT_EQ(error.kind, servicelib::CallErrorKind::NotStarted); }
+    } else {
+      EXPECT_TRUE(function.outcome.second.ok());
+      EXPECT_EQ(function.outcome.second.value, parallel ? 6 : 10);
+    }
+  }
+}

@@ -73,7 +73,8 @@ constexpr userver::utils::TrivialBiMap kTransformationTypeMap = [](auto selector
       .Case("Query", TransformationType::kQuery)
       .Case("Convert", TransformationType::kConvert)
       .Case("Transaction", TransformationType::kTransaction)
-      .Case("Statement", TransformationType::kStatement);
+      .Case("Statement", TransformationType::kStatement)
+      .Case("CallGroup", TransformationType::kCallGroup);
 };
 
 inline TransformationType Parse(const userver::formats::yaml::Value& value,

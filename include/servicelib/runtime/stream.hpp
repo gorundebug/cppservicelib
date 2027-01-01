@@ -14,6 +14,10 @@
 #include <optional>
 
 #include <servicelib/runtime/caller.hpp>
+#include <servicelib/runtime/call_group.hpp>
+#include <userver/engine/async.hpp>
+#include <userver/engine/mutex.hpp>
+#include <userver/engine/task/cancel.hpp>
 #include <servicelib/runtime/config/stream_types.hpp>
 #include <servicelib/runtime/datasink.hpp>
 #include <servicelib/runtime/query.hpp>
@@ -67,6 +71,7 @@ class Stream : public StreamBase, public virtual StreamConsumer<_Tp> {
 #include <servicelib/operators/link.inl>
 #include <servicelib/operators/map.inl>
 #include <servicelib/operators/convert.inl>
+#include <servicelib/operators/callgroup.inl>
 #include <servicelib/operators/merge.inl>
 #include <servicelib/operators/multijoin.inl>
 #include <servicelib/operators/process.inl>
@@ -355,6 +360,13 @@ class Stream : public StreamBase, public virtual StreamConsumer<_Tp> {
   auto convert(const servicelib::config::ConvertStreamConfig& cfg, const StreamType<R>&)
       -> Stream<R, StreamConsumer<R>, _Context>& {
     return setConsumer(ConvertImpl<R, StreamConsumer<R>>::make(cfg, this->serde_, this->env_));
+  }
+
+  template <typename R, typename S, typename Function>
+  auto callGroup(const servicelib::config::CallGroupStreamConfig& cfg, const StreamType<R>&,
+                 std::reference_wrapper<Function> fn, std::vector<GroupCall<_Tp, S>> calls)
+      -> Stream<R, StreamConsumer<R>, _Context>& {
+    return setConsumer(CallGroupImpl<R, S, Function>::make(cfg, this->serde_, this->env_, fn.get(), std::move(calls)));
   }
 
   // Go: MakeFlatMapIterableStream
