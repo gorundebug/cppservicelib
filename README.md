@@ -362,6 +362,23 @@ contexts before draining result callbacks. Cancellation remains cooperative;
 this is not forced interruption of arbitrary user code. The generated process
 shutdown guard separately enforces the configured shutdown budget.
 
+## Tests Of Business Functions
+
+These headers call a business function in the order of the runtime, without a running service.
+The generator puts ready test scaffolds that use them next to your functions.
+
+| Header | For | What it gives |
+|---|---|---|
+| `servicelib/runtime/teststreams/teststreams.hpp` | operator functions and makers | an environment, a stream, a collector, and SubStreams and Transactions that answer with your function |
+| `servicelib/datasource/http/testhttpsource/testhttpsource.hpp` | handlers of an HTTP source | runs one request; your function stands for the graph behind the source |
+| `servicelib/datasource/grpc/testgrpcsource/testgrpcsource.hpp` | handlers of a gRPC source | the same for every mode of a gRPC method |
+| `servicelib/datasink/http/testhttpsink/testhttpsink.hpp` | handlers of an HTTP sink | sends a value to your server function |
+| `servicelib/datasink/grpc/testgrpcsink/testgrpcsink.hpp` | handlers of a gRPC sink | the same for every mode of a gRPC method |
+
+A source test also finds two typical mistakes: a result callback that is registered too late,
+and a message id that has no callback. Both appear in `unknownMessageIds`. When the graph returns nothing,
+the request ends at once, as after a timeout.
+
 ## Endpoint lifecycle
 
 [Endpoint lifecycle](docs/endpoint-lifecycle.md) describes Begin rejection, successful completion, result callbacks,

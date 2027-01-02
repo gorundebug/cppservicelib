@@ -193,6 +193,9 @@ if(SERVICELIB_BUILD_TESTS)
   servicelib_add_test(servicelib_grpc_endpoints_test
       tests/grpc_endpoints_test.cpp
       userver::grpc)
+  servicelib_add_test(servicelib_handler_test_helpers_test
+      tests/handler_test_helpers_test.cpp
+      userver::grpc)
   servicelib_add_test(servicelib_custom_kafka_endpoints_test
       tests/custom_kafka_endpoints_test.cpp
       userver::kafka RdKafka::rdkafka)
