@@ -41,9 +41,11 @@ class Socket final {
 // returning a complete Response, this fixture can prove the transport boundary.
 class HeldHttpServer final {
  public:
-  HeldHttpServer(std::string initial, std::string tail, bool hold)
+  HeldHttpServer(std::string initial, std::string tail, bool hold,
+                 std::string method = "GET")
       : listener_(::socket(AF_INET, SOCK_STREAM, 0)),
-        initial_(std::move(initial)), tail_(std::move(tail)), hold_(hold) {
+        initial_(std::move(initial)), tail_(std::move(tail)), hold_(hold),
+        method_(std::move(method)) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -99,6 +101,9 @@ class HeldHttpServer final {
       if (size <= 0) throw std::runtime_error("request closed before headers");
       request.append(buffer, static_cast<std::size_t>(size));
     }
+    if (!request.starts_with(method_ + " ")) {
+      throw std::runtime_error("unexpected native HTTP method: " + request.substr(0, request.find(' ')));
+    }
     sendAll(peer.get(), initial_);
     if (hold_) {
       std::unique_lock lock(mutex_);
@@ -113,6 +118,7 @@ class HeldHttpServer final {
   std::string initial_;
   std::string tail_;
   bool hold_;
+  std::string method_;
   unsigned short port_{};
   std::mutex mutex_;
   std::condition_variable changed_;
@@ -147,6 +153,21 @@ UTEST(HttpResponseContract, AdapterBuffersBodyBeforeReturning) {
   server.finish();
   EXPECT_EQ(status, userver::engine::FutureStatus::kTimeout)
       << "the accepted userver adapter contract buffers the response body";
+}
+
+UTEST(HttpResponseContract, AdapterPreservesPostMethodWithBody) {
+  HeldHttpServer server(kHeaders, "body", false, "POST");
+  auto client = userver::utest::CreateHttpClient();
+  servicelib::datasink::http::UserverClient adapter(*client);
+  servicelib::datasink::http::Request request;
+  request.method = userver::clients::http::HttpMethod::kPost;
+  request.url = server.url();
+  request.body = "payload";
+  request.timeout = 2s;
+  const auto response = adapter.perform(std::move(request));
+  EXPECT_EQ(response.status, userver::clients::http::Status::kOk);
+  EXPECT_EQ(response.body, "body");
+  server.finish();
 }
 
 }  // namespace

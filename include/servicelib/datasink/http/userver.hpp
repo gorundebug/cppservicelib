@@ -101,9 +101,11 @@ class UserverClient final : public Client {
 
   Response perform(Request request) override {
     auto userverRequest = client_.CreateRequest();
-    userverRequest.method(request.method)
-        .url(std::move(request.url))
+    // Setting curl POST fields can change the method. Apply the requested
+    // method after configuring the body, including an empty GET body.
+    userverRequest.url(std::move(request.url))
         .data(std::move(request.body))
+        .method(request.method)
         .headers(request.headers);
     if (request.timeout) {
       userverRequest.timeout(*request.timeout);
