@@ -444,3 +444,39 @@ UTEST(CallGroup, SequentialParallelResultsAndEarlyStop) {
     }
   }
 }
+
+UTEST(CallGroup, RunningCallReportsWhyTheGroupEnded) {
+  auto& app = operatorApp();
+  // Later than the start of the other call, so that stopping finds it running.
+  const auto echo = [](auto context, auto&, int value, auto&& out) {
+    userver::engine::SleepFor(std::chrono::milliseconds(10));
+    out.out(context, value);
+  };
+  const auto silent = [](auto, auto&, int, auto&&) { userver::engine::SleepFor(std::chrono::milliseconds(10)); };
+  for (int iteration = 0; iteration < 4; ++iteration) {
+    const int base = 940 + 10 * iteration;
+    const bool stop = iteration % 2 == 1;
+    const bool parallel = iteration >= 2;
+    std::shared_ptr<servicelib::ISubStreamHandle<int, int>> a = std::make_shared<GroupHandle>(subStreamForTest(base, echo));
+    std::shared_ptr<servicelib::ISubStreamHandle<int, int>> b = std::make_shared<GroupHandle>(subStreamForTest(base + 2, silent));
+    servicelib::config::SubStreamConfig entryConfig;
+    entryConfig.id = base + 4; entryConfig.name = "group-entry";
+    auto entry = servicelib::makeSubStream<int, int, OperatorApp::TStreamExecutionEnvironment>(entryConfig, app);
+    servicelib::config::CallGroupStreamConfig cfg;
+    cfg.id = base + 5; cfg.name = "group"; cfg.callMode = parallel ? "Parallel" : "Sequential"; cfg.timeout = 50; cfg.stopEarly = stop;
+    GroupFunction function{stop, {}};
+    auto& group = entry->callGroup(cfg, servicelib::StreamType<int>{}, std::ref(function), std::vector{
+      servicelib::makeGroupCall<int, GroupResults>(a, [](auto, const int& value) { return value; }, &GroupResults::first),
+      servicelib::makeGroupCall<int, GroupResults>(b, [](auto, const int& value) { return value; }, &GroupResults::second)
+    });
+    entry->setSource(group);
+    entry->consume({}, servicelib::Payload<int>::make(5), subStreamCollector([](auto, int) { return true; }));
+    EXPECT_TRUE(function.outcome.first.ok());
+    ASSERT_TRUE(function.outcome.second.err);
+    const auto expected = !stop ? servicelib::CallErrorKind::DeadlineExceeded
+        : parallel ? servicelib::CallErrorKind::Stopped : servicelib::CallErrorKind::NotStarted;
+    try { std::rethrow_exception(function.outcome.second.err); }
+    catch (const servicelib::CallError& error) { EXPECT_EQ(error.kind, expected) << iteration; }
+    catch (const std::exception& error) { ADD_FAILURE() << iteration << ": not a CallError: " << error.what(); }
+  }
+}
